@@ -191,6 +191,11 @@ Tensor *transformer_encoder_backward(
         goto cleanup;
     }
 
+    /* dL/dh must include the identity (residual) path, not only the MLP path. */
+    for (i = 0; i < tensor_numel(residual_gradient); ++i) {
+        tensor_data_mut(residual_gradient)[i] += tensor_data(output_gradient)[i];
+    }
+
     attention_input_gradient = multi_head_attention_backward(
         block->attention, normalized_input, residual_gradient, learning_rate);
     if (attention_input_gradient == NULL) {

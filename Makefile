@@ -1,3 +1,4 @@
+CC        := gcc
 CXX       ?= g++
 PKG_CONFIG ?= pkg-config
 
@@ -11,6 +12,7 @@ PATCH_TEST := build/test_patch_embedding
 INFERENCE_TEST := build/inference
 
 CPPFLAGS  += $(shell $(PKG_CONFIG) --cflags opencv4 2>/dev/null)
+CFLAGS    ?= -O2
 CXXFLAGS  += -std=c++17 -O2 -Wall -Wextra -fopenmp
 LDLIBS    += $(shell $(PKG_CONFIG) --libs opencv4 2>/dev/null)
 
@@ -27,51 +29,51 @@ run: $(TARGET)
 
 build/tensor.o: src/tensor.c include/tensor.h
 	@mkdir -p $(dir $@)
-	gcc -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
+	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
 
 build/initializer.o: src/initializer.c include/initializer.h include/tensor.h
 	@mkdir -p $(dir $@)
-	gcc -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
+	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
 
 build/cross_entropy.o: src/cross_entropy.c include/cross_entropy.h include/tensor.h
 	@mkdir -p $(dir $@)
-	gcc -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
+	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
 
 build/patch_embedding.o: src/patch_embedding.c include/patch_embedding.h include/tensor.h include/initializer.h
 	@mkdir -p $(dir $@)
-	gcc -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
+	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
 
 build/cls_token.o: src/cls_token.c include/cls_token.h include/tensor.h include/initializer.h
 	@mkdir -p $(dir $@)
-	gcc -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
+	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
 
 build/position_embedding.o: src/position_embedding.c include/position_embedding.h include/tensor.h include/initializer.h
 	@mkdir -p $(dir $@)
-	gcc -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
+	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
 
 build/layer_norm.o: src/layer_norm.c include/layer_norm.h include/tensor.h
 	@mkdir -p $(dir $@)
-	gcc -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
+	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
 
 build/softmax.o: src/softmax.c include/softmax.h include/tensor.h
 	@mkdir -p $(dir $@)
-	gcc -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
+	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
 
 build/multi_head_attention.o: src/multi_head_attention.c include/multi_head_attention.h include/tensor.h include/initializer.h
 	@mkdir -p $(dir $@)
-	gcc -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
+	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
 
 build/mlp.o: src/mlp.c include/mlp.h include/tensor.h include/initializer.h
 	@mkdir -p $(dir $@)
-	gcc -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
+	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
 
 build/transformer_encoder.o: src/transformer_encoder.c include/transformer_encoder.h include/tensor.h include/layer_norm.h include/mlp.h include/multi_head_attention.h
 	@mkdir -p $(dir $@)
-	gcc -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
+	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
 
 build/vision_transformer.o: src/vision_transformer.c include/vision_transformer.h include/tensor.h include/initializer.h include/patch_embedding.h include/cls_token.h include/position_embedding.h include/transformer_encoder.h include/cross_entropy.h
 	@mkdir -p $(dir $@)
-	gcc -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
+	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
 
 $(PATCH_TEST): test_patch_embedding.cpp $(TENSOR_OBJECTS)
 	@mkdir -p $(dir $@)
