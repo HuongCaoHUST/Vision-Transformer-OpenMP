@@ -189,7 +189,13 @@ image
 
 Các tham số được cập nhật gồm patch embedding, CLS token, positional embedding, LayerNorm gamma/beta, Q/K/V/output projection, MLP và classification head. CLS token và positional embedding được khởi tạo bằng Xavier thay vì zero cố định. Mỗi encoder block dùng seed riêng.
 
-Do update xảy ra ngay sau từng sample (batch size = 1), vòng train chính hiện tuần tự để bảo đảm thứ tự cập nhật và tránh race condition trên shared parameters. OpenMP vẫn được bật cho build và dùng để đo thời gian; `OMP_NUM_THREADS` không biến cách cập nhật batch size = 1 thành update song song.
+Do update xảy ra ngay sau từng sample (batch size = 1), vòng train chính hiện tuần tự để bảo đảm thứ tự cập nhật và tránh race condition trên shared parameters. OpenMP được dùng để song song hóa bên trong MLP: các vòng forward (`linear 1`, `GELU`, `linear 2`) và các vòng backward (`recompute`, gradient, cập nhật trọng số) được chia theo `row`/`hidden_column`. Cách này không đổi kết quả toán học vì mỗi thread chỉ ghi vào phần tử riêng, và loss thu được giống hệt khi chạy 1 thread.
+
+Trên CPU 4 core / 8 thread, `OMP_NUM_THREADS=4` cho tốc độ tốt nhất; đặt 8 thường chậm hơn do hyper-threading và tranh chấp cache:
+
+```bash
+OMP_NUM_THREADS=4 ./build/train_cifar10 1 200
+```
 
 Loss dùng để in sau epoch được tính lại bằng một evaluation pass, nên không bị nhầm với loss trước update của từng sample.
 

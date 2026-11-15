@@ -99,6 +99,7 @@ static void linear_forward(
     size_t output_column;
     size_t input_column;
 
+    #pragma omp parallel for collapse(2) schedule(static)
     for (row = 0; row < rows; ++row) {
         for (output_column = 0; output_column < output_dimension; ++output_column) {
             float value = bias[output_column];
@@ -179,6 +180,7 @@ Tensor *mlp_forward(const MlpBlock *layer, const Tensor *input)
     profiler_add_scoped(PROF_FWD_MLP_L1, profiler_now() - section_start);
 
     section_start = profiler_now();
+    #pragma omp parallel for schedule(static)
     for (i = 0; i < tensor_numel(hidden); ++i) {
         hidden_data[i] = gelu(hidden_data[i]);
     }
@@ -286,6 +288,7 @@ Tensor *mlp_backward(
     output_bias_data = tensor_data_mut(layer->output_bias);
 
     section_start = profiler_now();
+    #pragma omp parallel for collapse(2) schedule(static)
     for (row = 0; row < rows; ++row) {
         for (hidden_column = 0; hidden_column < layer->hidden_dimension; ++hidden_column) {
             float value = input_bias_data[hidden_column];
@@ -300,6 +303,7 @@ Tensor *mlp_backward(
 
     /* Compute all input gradients before changing any MLP parameter. */
     section_start = profiler_now();
+    #pragma omp parallel for collapse(2) schedule(static)
     for (row = 0; row < rows; ++row) {
         for (hidden_column = 0; hidden_column < layer->hidden_dimension; ++hidden_column) {
             float gradient = 0.0f;
@@ -311,7 +315,10 @@ Tensor *mlp_backward(
                 gradient * gelu_derivative(
                     hidden_linear[row * layer->hidden_dimension + hidden_column]);
         }
+    }
 
+    #pragma omp parallel for collapse(2) schedule(static)
+    for (row = 0; row < rows; ++row) {
         for (input_column = 0; input_column < layer->input_dimension; ++input_column) {
             float gradient = 0.0f;
             for (hidden_column = 0; hidden_column < layer->hidden_dimension; ++hidden_column) {
@@ -324,6 +331,7 @@ Tensor *mlp_backward(
     profiler_add_scoped(PROF_BWD_MLP_INPUT_GRAD, profiler_now() - section_start);
 
     section_start = profiler_now();
+    #pragma omp parallel for schedule(static)
     for (hidden_column = 0; hidden_column < layer->hidden_dimension; ++hidden_column) {
         float bias_gradient = 0.0f;
         for (row = 0; row < rows; ++row) {
@@ -340,6 +348,7 @@ Tensor *mlp_backward(
     profiler_add_scoped(PROF_BWD_MLP_INPUT_UPDATE, profiler_now() - section_start);
 
     section_start = profiler_now();
+    #pragma omp parallel for schedule(static)
     for (hidden_column = 0; hidden_column < layer->hidden_dimension; ++hidden_column) {
         for (output_column = 0; output_column < layer->input_dimension; ++output_column) {
             float weight_gradient = 0.0f;
