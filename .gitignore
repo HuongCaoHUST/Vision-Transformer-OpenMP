@@ -4,3 +4,4 @@ export
 datasets
 *.pt
 runs
+docs
