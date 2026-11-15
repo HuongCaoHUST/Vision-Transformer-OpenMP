@@ -1,5 +1,6 @@
 #include <cstdlib>
 #include <cstdint>
+#include <cstdio>
 #include <iomanip>
 #include <iostream>
 
@@ -7,6 +8,7 @@
 
 #include "cifar10_dataset.hpp"
 #include "cross_entropy.h"
+#include "profiler.h"
 #include "tensor.h"
 #include "vision_transformer.h"
 
@@ -35,15 +37,33 @@ static void evaluate_dataset(
         Tensor *gradient = nullptr;
         size_t label = 0;
         float loss = 0.0f;
+        double section_start;
 
-        if (!dataset.get(index, &image, &label)) {
+        section_start = profiler_now();
+        const bool loaded = dataset.get(index, &image, &label);
+        profiler_add(PROF_EVAL_DATA_LOAD, profiler_now() - section_start);
+
+        if (!loaded) {
             ++result->failed_samples;
             continue;
         }
 
+        section_start = profiler_now();
         logits = vision_transformer_forward(model, image);
-        if (logits == nullptr
-            || cross_entropy_loss(logits, label, &loss, &gradient) != TENSOR_OK) {
+        profiler_add(PROF_EVAL_FORWARD, profiler_now() - section_start);
+
+        if (logits == nullptr) {
+            ++result->failed_samples;
+            tensor_free(image);
+            continue;
+        }
+
+        section_start = profiler_now();
+        const TensorStatus loss_status =
+            cross_entropy_loss(logits, label, &loss, &gradient);
+        profiler_add(PROF_EVAL_LOSS, profiler_now() - section_start);
+
+        if (loss_status != TENSOR_OK) {
             ++result->failed_samples;
             tensor_free(image);
             tensor_free(logits);
@@ -125,18 +145,25 @@ int main(int argc, char **argv)
     }
 
     const double training_start = omp_get_wtime();
+    profiler_reset();
     for (size_t epoch = 0; epoch < epochs; ++epoch) {
         const double epoch_start = omp_get_wtime();
         size_t successful_updates = 0;
         size_t failed_updates = 0;
 
+        profiler_scope_set(PROF_SCOPE_TRAIN);
+        const double loop_start = profiler_now();
         train_dataset.shuffle(static_cast<uint32_t>(epoch + 1));
         for (size_t index = 0; index < train_dataset.size(); ++index) {
             Tensor *image = nullptr;
             size_t label = 0;
             float loss = 0.0f;
 
-            if (!train_dataset.get(index, &image, &label)
+            const double load_start = profiler_now();
+            const bool loaded = train_dataset.get(index, &image, &label);
+            profiler_add(PROF_DATA_LOAD, profiler_now() - load_start);
+
+            if (!loaded
                 || vision_transformer_train_step(
                        model, image, label, learning_rate, &loss) != TENSOR_OK) {
                 ++failed_updates;
@@ -147,12 +174,19 @@ int main(int argc, char **argv)
             ++successful_updates;
             tensor_free(image);
         }
+        profiler_add(PROF_TRAIN_LOOP, profiler_now() - loop_start);
+        profiler_scope_set(PROF_SCOPE_OFF);
         const double update_seconds = omp_get_wtime() - epoch_start;
 
         EvaluationResult train_result;
         EvaluationResult test_result;
+        const double eval_start = profiler_now();
         evaluate_dataset(train_dataset, model, &train_result);
+        const double train_eval_end = profiler_now();
+        profiler_add(PROF_EVAL_TRAIN, train_eval_end - eval_start);
         evaluate_dataset(test_dataset, model, &test_result);
+        profiler_add(PROF_EVAL_TEST, profiler_now() - train_eval_end);
+        profiler_add(PROF_EVAL_TOTAL, profiler_now() - eval_start);
 
         const double epoch_seconds = omp_get_wtime() - epoch_start;
         cout << "Epoch " << (epoch + 1)
@@ -175,19 +209,29 @@ int main(int argc, char **argv)
                      ? static_cast<double>(successful_updates) / update_seconds
                      : 0.0)
              << '\n';
+
+        char report_title[64];
+        snprintf(report_title, sizeof(report_title),
+                 "Epoch %zu/%zu breakdown", epoch + 1, epochs);
+        profiler_report(stdout, report_title, epoch_seconds);
+        profiler_reset();
     }
 
     const double training_seconds = omp_get_wtime() - training_start;
     if (weights_path != nullptr) {
+        const double save_start = profiler_now();
         const TensorStatus save_status =
             vision_transformer_save_weights(model, weights_path);
+        profiler_add(PROF_SAVE_WEIGHTS, profiler_now() - save_start);
         if (save_status != TENSOR_OK) {
             cerr << "Unable to save weights to " << weights_path << ": "
                  << tensor_status_string(save_status) << '\n';
             vision_transformer_free(model);
             return EXIT_FAILURE;
         }
-        cout << "Saved weights: " << weights_path << '\n';
+        cout << "Saved weights: " << weights_path
+             << " (save time: " << fixed << setprecision(6)
+             << profiler_stage_seconds(PROF_SAVE_WEIGHTS) << " s)\n";
     }
 
     cout << "Total training time: " << fixed << setprecision(6)

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "initializer.h"
+#include "profiler.h"
 
 struct MultiHeadAttention {
     size_t embedding_dimension;
@@ -152,6 +153,7 @@ Tensor *multi_head_attention_forward(
     float *context_data;
     float *output_data;
     float *scores;
+    double section_start;
 
     if (layer == NULL || input == NULL || tensor_ndim(input) != 2) {
         return NULL;
@@ -191,13 +193,16 @@ Tensor *multi_head_attention_forward(
     context_data = tensor_data_mut(context);
     output_data = tensor_data_mut(output);
 
+    section_start = profiler_now();
     project_sequence(input_data, query_data, tensor_data(layer->query_weight),
                      tensor_data(layer->query_bias), tokens, dimension);
     project_sequence(input_data, key_data, tensor_data(layer->key_weight),
                      tensor_data(layer->key_bias), tokens, dimension);
     project_sequence(input_data, value_data, tensor_data(layer->value_weight),
                      tensor_data(layer->value_bias), tokens, dimension);
+    profiler_add_scoped(PROF_FWD_MHA_QKV, profiler_now() - section_start);
 
+    section_start = profiler_now();
     for (head = 0; head < layer->number_of_heads; ++head) {
         const size_t head_offset = head * layer->head_dimension;
         const float scale = 1.0f / sqrtf((float)layer->head_dimension);
@@ -234,9 +239,12 @@ Tensor *multi_head_attention_forward(
             }
         }
     }
+    profiler_add_scoped(PROF_FWD_MHA_ATTN, profiler_now() - section_start);
 
+    section_start = profiler_now();
     project_sequence(context_data, output_data, tensor_data(layer->output_weight),
                      tensor_data(layer->output_bias), tokens, dimension);
+    profiler_add_scoped(PROF_FWD_MHA_OUT, profiler_now() - section_start);
 
     tensor_free(query);
     tensor_free(key);
@@ -348,6 +356,7 @@ Tensor *multi_head_attention_backward(
     size_t head_column;
     size_t attention_stride;
     float *scores;
+    double section_start;
 
     if (layer == NULL || input == NULL || output_gradient == NULL
         || learning_rate <= 0.0f || tensor_ndim(input) != 2
@@ -428,6 +437,7 @@ Tensor *multi_head_attention_backward(
     value_bias = tensor_data_mut(layer->value_bias);
     output_bias = tensor_data_mut(layer->output_bias);
 
+    section_start = profiler_now();
     for (query_position = 0; query_position < tokens; ++query_position) {
         for (output_column = 0; output_column < dimension; ++output_column) {
             float query_value = query_bias[output_column];
@@ -490,8 +500,10 @@ Tensor *multi_head_attention_backward(
             }
         }
     }
+    profiler_add_scoped(PROF_BWD_MHA_RECOMPUTE, profiler_now() - section_start);
 
     /* Backpropagate the output projection. */
+    section_start = profiler_now();
     for (query_position = 0; query_position < tokens; ++query_position) {
         for (output_column = 0; output_column < dimension; ++output_column) {
             const float gradient = output_gradient_data[
@@ -505,7 +517,9 @@ Tensor *multi_head_attention_backward(
             }
         }
     }
+    profiler_add_scoped(PROF_BWD_MHA_OUT, profiler_now() - section_start);
 
+    section_start = profiler_now();
     for (head = 0; head < layer->number_of_heads; ++head) {
         const size_t head_offset = head * head_dimension;
         const float scale = 1.0f / sqrtf((float)head_dimension);
@@ -543,8 +557,10 @@ Tensor *multi_head_attention_backward(
             }
         }
     }
+    profiler_add_scoped(PROF_BWD_MHA_ATTN, profiler_now() - section_start);
 
     /* Backpropagate Q/K/V projections and form the input gradient. */
+    section_start = profiler_now();
     for (query_position = 0; query_position < tokens; ++query_position) {
         for (input_column = 0; input_column < dimension; ++input_column) {
             float input_gradient_value = 0.0f;
@@ -576,7 +592,9 @@ Tensor *multi_head_attention_backward(
                 value_gradient[query_position * dimension + output_column];
         }
     }
+    profiler_add_scoped(PROF_BWD_MHA_QKV, profiler_now() - section_start);
 
+    section_start = profiler_now();
     for (input_column = 0; input_column < dimension; ++input_column) {
         for (output_column = 0; output_column < dimension; ++output_column) {
             const size_t offset = input_column * dimension + output_column;
@@ -590,6 +608,7 @@ Tensor *multi_head_attention_backward(
         value_bias[input_column] -= learning_rate * value_bias_gradient[input_column];
         output_bias[input_column] -= learning_rate * output_bias_gradient[input_column];
     }
+    profiler_add_scoped(PROF_BWD_MHA_UPDATE, profiler_now() - section_start);
 
     free(query);
     free(key);

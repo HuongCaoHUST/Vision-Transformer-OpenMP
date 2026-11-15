@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "initializer.h"
+#include "profiler.h"
 
 struct MlpBlock {
     size_t input_dimension;
@@ -141,6 +142,7 @@ Tensor *mlp_forward(const MlpBlock *layer, const Tensor *input)
     float *hidden_data;
     float *output_data;
     size_t i;
+    double section_start;
 
     if (layer == NULL || input == NULL || tensor_ndim(input) != 2) {
         return NULL;
@@ -165,6 +167,7 @@ Tensor *mlp_forward(const MlpBlock *layer, const Tensor *input)
     hidden_data = tensor_data_mut(hidden);
     output_data = tensor_data_mut(output);
 
+    section_start = profiler_now();
     linear_forward(
         input_data,
         hidden_data,
@@ -173,11 +176,15 @@ Tensor *mlp_forward(const MlpBlock *layer, const Tensor *input)
         input_shape[0],
         layer->input_dimension,
         layer->hidden_dimension);
+    profiler_add_scoped(PROF_FWD_MLP_L1, profiler_now() - section_start);
 
+    section_start = profiler_now();
     for (i = 0; i < tensor_numel(hidden); ++i) {
         hidden_data[i] = gelu(hidden_data[i]);
     }
+    profiler_add_scoped(PROF_FWD_MLP_GELU, profiler_now() - section_start);
 
+    section_start = profiler_now();
     linear_forward(
         hidden_data,
         output_data,
@@ -186,6 +193,7 @@ Tensor *mlp_forward(const MlpBlock *layer, const Tensor *input)
         input_shape[0],
         layer->hidden_dimension,
         layer->input_dimension);
+    profiler_add_scoped(PROF_FWD_MLP_L2, profiler_now() - section_start);
 
     tensor_free(hidden);
     return output;
@@ -243,6 +251,7 @@ Tensor *mlp_backward(
     size_t input_column;
     size_t hidden_column;
     size_t output_column;
+    double section_start;
 
     if (layer == NULL || input == NULL || output_gradient == NULL
         || learning_rate <= 0.0f || tensor_ndim(input) != 2
@@ -276,6 +285,7 @@ Tensor *mlp_backward(
     output_weight_data = tensor_data_mut(layer->output_weight);
     output_bias_data = tensor_data_mut(layer->output_bias);
 
+    section_start = profiler_now();
     for (row = 0; row < rows; ++row) {
         for (hidden_column = 0; hidden_column < layer->hidden_dimension; ++hidden_column) {
             float value = input_bias_data[hidden_column];
@@ -286,8 +296,10 @@ Tensor *mlp_backward(
             hidden_linear[row * layer->hidden_dimension + hidden_column] = value;
         }
     }
+    profiler_add_scoped(PROF_BWD_MLP_RECOMPUTE, profiler_now() - section_start);
 
     /* Compute all input gradients before changing any MLP parameter. */
+    section_start = profiler_now();
     for (row = 0; row < rows; ++row) {
         for (hidden_column = 0; hidden_column < layer->hidden_dimension; ++hidden_column) {
             float gradient = 0.0f;
@@ -309,7 +321,9 @@ Tensor *mlp_backward(
             input_gradient_data[row * layer->input_dimension + input_column] = gradient;
         }
     }
+    profiler_add_scoped(PROF_BWD_MLP_INPUT_GRAD, profiler_now() - section_start);
 
+    section_start = profiler_now();
     for (hidden_column = 0; hidden_column < layer->hidden_dimension; ++hidden_column) {
         float bias_gradient = 0.0f;
         for (row = 0; row < rows; ++row) {
@@ -323,7 +337,9 @@ Tensor *mlp_backward(
         }
         input_bias_data[hidden_column] -= learning_rate * bias_gradient;
     }
+    profiler_add_scoped(PROF_BWD_MLP_INPUT_UPDATE, profiler_now() - section_start);
 
+    section_start = profiler_now();
     for (hidden_column = 0; hidden_column < layer->hidden_dimension; ++hidden_column) {
         for (output_column = 0; output_column < layer->input_dimension; ++output_column) {
             float weight_gradient = 0.0f;
@@ -345,6 +361,7 @@ Tensor *mlp_backward(
         }
         output_bias_data[output_column] -= learning_rate * bias_gradient;
     }
+    profiler_add_scoped(PROF_BWD_MLP_OUTPUT_UPDATE, profiler_now() - section_start);
 
     free(hidden_linear);
     free(hidden_gradient);

@@ -5,6 +5,7 @@
 #include "layer_norm.h"
 #include "mlp.h"
 #include "multi_head_attention.h"
+#include "profiler.h"
 
 struct TransformerEncoder {
     size_t embedding_dimension;
@@ -78,6 +79,7 @@ Tensor *transformer_encoder_forward(
     Tensor *normalized_residual;
     Tensor *mlp_output;
     Tensor *output;
+    double section_start;
 
     if (block == NULL || input == NULL || tensor_ndim(input) != 2) {
         return NULL;
@@ -86,8 +88,15 @@ Tensor *transformer_encoder_forward(
         return NULL;
     }
 
+    section_start = profiler_now();
     normalized_input = layer_norm_forward(block->attention_norm, input);
+    profiler_add_scoped(PROF_FWD_LN1, profiler_now() - section_start);
+
+    section_start = profiler_now();
     attention_output = multi_head_attention_forward(block->attention, normalized_input);
+    profiler_add_scoped(PROF_FWD_MHA, profiler_now() - section_start);
+
+    section_start = profiler_now();
     attention_residual = tensor_create(tensor_shape(input), 2);
 
     if (normalized_input == NULL || attention_output == NULL || attention_residual == NULL) {
@@ -103,9 +112,17 @@ Tensor *transformer_encoder_forward(
         tensor_free(attention_residual);
         return NULL;
     }
+    profiler_add_scoped(PROF_FWD_RESIDUAL, profiler_now() - section_start);
 
+    section_start = profiler_now();
     normalized_residual = layer_norm_forward(block->mlp_norm, attention_residual);
+    profiler_add_scoped(PROF_FWD_LN2, profiler_now() - section_start);
+
+    section_start = profiler_now();
     mlp_output = mlp_forward(block->mlp, normalized_residual);
+    profiler_add_scoped(PROF_FWD_MLP, profiler_now() - section_start);
+
+    section_start = profiler_now();
     output = tensor_create(tensor_shape(input), 2);
 
     if (normalized_residual == NULL || mlp_output == NULL || output == NULL) {
@@ -127,6 +144,7 @@ Tensor *transformer_encoder_forward(
         tensor_free(output);
         return NULL;
     }
+    profiler_add_scoped(PROF_FWD_RESIDUAL, profiler_now() - section_start);
 
     tensor_free(normalized_input);
     tensor_free(attention_output);
@@ -150,6 +168,8 @@ Tensor *transformer_encoder_backward(
     Tensor *residual_gradient = NULL;
     Tensor *attention_input_gradient = NULL;
     Tensor *input_gradient = NULL;
+    ProfilerScope previous_scope;
+    double section_start;
     size_t i;
 
     if (block == NULL || input == NULL || output_gradient == NULL
@@ -161,56 +181,80 @@ Tensor *transformer_encoder_backward(
         return NULL;
     }
 
+    /*
+     * Recompute the forward activations.  The scope is switched so that the
+     * layer timers inside the recompute are not mixed into the forward totals.
+     */
+    section_start = profiler_now();
+    previous_scope = profiler_scope_get();
+    profiler_scope_set(PROF_SCOPE_RECOMPUTE);
+
     normalized_input = layer_norm_forward(block->attention_norm, input);
     attention_output = multi_head_attention_forward(block->attention, normalized_input);
     if (normalized_input == NULL || attention_output == NULL) {
+        profiler_scope_set(previous_scope);
         goto cleanup;
     }
 
     attention_residual = tensor_create(tensor_shape(input), 2);
     if (attention_residual == NULL
         || tensor_add(input, attention_output, attention_residual) != TENSOR_OK) {
+        profiler_scope_set(previous_scope);
         goto cleanup;
     }
 
     normalized_residual = layer_norm_forward(block->mlp_norm, attention_residual);
+    profiler_scope_set(previous_scope);
+    profiler_add_scoped(PROF_BWD_BLOCK_RECOMPUTE, profiler_now() - section_start);
     if (normalized_residual == NULL) {
         goto cleanup;
     }
 
     /* The forward values are recomputed before any parameter in this block changes. */
+    section_start = profiler_now();
     mlp_input_gradient = mlp_backward(
         block->mlp, normalized_residual, output_gradient, learning_rate);
+    profiler_add_scoped(PROF_BWD_MLP, profiler_now() - section_start);
     if (mlp_input_gradient == NULL) {
         goto cleanup;
     }
 
+    section_start = profiler_now();
     residual_gradient = layer_norm_backward(
         block->mlp_norm, attention_residual, mlp_input_gradient, learning_rate);
+    profiler_add_scoped(PROF_BWD_LN2, profiler_now() - section_start);
     if (residual_gradient == NULL) {
         goto cleanup;
     }
 
     /* dL/dh must include the identity (residual) path, not only the MLP path. */
+    section_start = profiler_now();
     for (i = 0; i < tensor_numel(residual_gradient); ++i) {
         tensor_data_mut(residual_gradient)[i] += tensor_data(output_gradient)[i];
     }
+    profiler_add_scoped(PROF_BWD_RESIDUAL, profiler_now() - section_start);
 
+    section_start = profiler_now();
     attention_input_gradient = multi_head_attention_backward(
         block->attention, normalized_input, residual_gradient, learning_rate);
+    profiler_add_scoped(PROF_BWD_MHA, profiler_now() - section_start);
     if (attention_input_gradient == NULL) {
         goto cleanup;
     }
 
+    section_start = profiler_now();
     input_gradient = layer_norm_backward(
         block->attention_norm, input, attention_input_gradient, learning_rate);
+    profiler_add_scoped(PROF_BWD_LN1, profiler_now() - section_start);
     if (input_gradient == NULL) {
         goto cleanup;
     }
 
+    section_start = profiler_now();
     for (i = 0; i < tensor_numel(input_gradient); ++i) {
         tensor_data_mut(input_gradient)[i] += tensor_data(residual_gradient)[i];
     }
+    profiler_add_scoped(PROF_BWD_RESIDUAL, profiler_now() - section_start);
 
 cleanup:
     tensor_free(normalized_input);

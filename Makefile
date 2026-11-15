@@ -4,7 +4,7 @@ PKG_CONFIG ?= pkg-config
 
 TARGET    := build/vision_transformer
 SOURCES   := test.cpp
-TENSOR_OBJECTS := build/tensor.o build/initializer.o build/patch_embedding.o build/cls_token.o build/position_embedding.o build/layer_norm.o build/softmax.o build/multi_head_attention.o build/mlp.o build/transformer_encoder.o build/vision_transformer.o build/cross_entropy.o
+TENSOR_OBJECTS := build/tensor.o build/initializer.o build/patch_embedding.o build/cls_token.o build/position_embedding.o build/layer_norm.o build/softmax.o build/multi_head_attention.o build/mlp.o build/transformer_encoder.o build/vision_transformer.o build/cross_entropy.o build/profiler.o
 DATASET_OBJECTS := build/cifar10_dataset.o
 DATASET_TEST := build/test_cifar10
 TRAIN_TEST := build/train_cifar10
@@ -68,6 +68,10 @@ build/mlp.o: src/mlp.c include/mlp.h include/tensor.h include/initializer.h
 	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
 
 build/transformer_encoder.o: src/transformer_encoder.c include/transformer_encoder.h include/tensor.h include/layer_norm.h include/mlp.h include/multi_head_attention.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
+
+build/profiler.o: src/profiler.c include/profiler.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
 

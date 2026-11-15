@@ -12,6 +12,7 @@
 #include "multi_head_attention.h"
 #include "patch_embedding.h"
 #include "position_embedding.h"
+#include "profiler.h"
 #include "transformer_encoder.h"
 
 struct VisionTransformer {
@@ -645,10 +646,17 @@ TensorStatus vision_transformer_train_step(
     size_t feature_shape[2];
     size_t token_shape[2];
     size_t i;
+    double step_start;
+    double forward_start;
+    double backward_start;
+    double section_start;
 
     if (model == NULL || image == NULL || loss == NULL || learning_rate <= 0.0f) {
         return TENSOR_ERROR_INVALID_ARGUMENT;
     }
+
+    step_start = profiler_now();
+    forward_start = step_start;
 
     block_inputs = (Tensor **)calloc(
         model->number_of_encoder_blocks, sizeof(*block_inputs));
@@ -658,13 +666,23 @@ TensorStatus vision_transformer_train_step(
         goto cleanup;
     }
 
+    section_start = profiler_now();
     patches = patch_embedding_forward(model->patch_embedding, image);
+    profiler_add_scoped(PROF_FWD_PATCH, profiler_now() - section_start);
+
+    section_start = profiler_now();
     tokens = cls_token_forward(model->cls_token, patches);
+    profiler_add_scoped(PROF_FWD_CLS, profiler_now() - section_start);
+
+    section_start = profiler_now();
     positioned_tokens = position_embedding_forward(model->position_embedding, tokens);
+    profiler_add_scoped(PROF_FWD_POS, profiler_now() - section_start);
+
     if (patches == NULL || tokens == NULL || positioned_tokens == NULL) {
         goto cleanup;
     }
 
+    section_start = profiler_now();
     for (i = 0; i < model->number_of_encoder_blocks; ++i) {
         block_inputs[i] = i == 0 ? positioned_tokens : block_outputs[i - 1];
         block_outputs[i] = transformer_encoder_forward(
@@ -673,6 +691,7 @@ TensorStatus vision_transformer_train_step(
             goto cleanup;
         }
     }
+    profiler_add_scoped(PROF_FWD_BLOCKS, profiler_now() - section_start);
 
     feature_shape[0] = 1;
     feature_shape[1] = model->embedding_dimension;
@@ -685,17 +704,26 @@ TensorStatus vision_transformer_train_step(
             tensor_data(block_outputs[model->number_of_encoder_blocks - 1])[i];
     }
 
+    section_start = profiler_now();
     logits = classify_features(model, features);
+    profiler_add_scoped(PROF_FWD_CLASSIFIER, profiler_now() - section_start);
     if (logits == NULL) {
         goto cleanup;
     }
 
+    profiler_add_scoped(PROF_FWD_TOTAL, profiler_now() - forward_start);
+
+    section_start = profiler_now();
     status = cross_entropy_loss(logits, target_class, loss, &gradient);
+    profiler_add_scoped(PROF_LOSS, profiler_now() - section_start);
     if (status != TENSOR_OK) {
         goto cleanup;
     }
 
+    backward_start = profiler_now();
+
     /* Compute d(feature) with the old classifier weights before updating them. */
+    section_start = profiler_now();
     feature_gradient = tensor_zeros(feature_shape, 2);
     if (feature_gradient == NULL) {
         status = TENSOR_ERROR_ALLOCATION;
@@ -711,7 +739,9 @@ TensorStatus vision_transformer_train_step(
         }
         tensor_data_mut(feature_gradient)[i] = value;
     }
+    profiler_add_scoped(PROF_BWD_FEATURE_GRAD, profiler_now() - section_start);
 
+    section_start = profiler_now();
     for (i = 0; i < model->embedding_dimension; ++i) {
         size_t class_index;
         for (class_index = 0; class_index < model->number_of_classes; ++class_index) {
@@ -724,7 +754,9 @@ TensorStatus vision_transformer_train_step(
         tensor_data_mut(model->classifier_bias)[i] -=
             learning_rate * tensor_data(gradient)[i];
     }
+    profiler_add_scoped(PROF_BWD_CLASSIFIER_UPDATE, profiler_now() - section_start);
 
+    section_start = profiler_now();
     token_shape[0] = tensor_shape(block_outputs[
         model->number_of_encoder_blocks - 1])[0];
     token_shape[1] = model->embedding_dimension;
@@ -751,7 +783,9 @@ TensorStatus vision_transformer_train_step(
             goto cleanup;
         }
     }
+    profiler_add_scoped(PROF_BWD_BLOCKS, profiler_now() - section_start);
 
+    section_start = profiler_now();
     next_gradient = position_embedding_backward(
         model->position_embedding, current_gradient, learning_rate);
     tensor_free(current_gradient);
@@ -761,7 +795,9 @@ TensorStatus vision_transformer_train_step(
         status = TENSOR_ERROR_ALLOCATION;
         goto cleanup;
     }
+    profiler_add_scoped(PROF_BWD_POS, profiler_now() - section_start);
 
+    section_start = profiler_now();
     patch_gradient = cls_token_backward(model->cls_token, current_gradient, learning_rate);
     tensor_free(current_gradient);
     current_gradient = NULL;
@@ -769,9 +805,14 @@ TensorStatus vision_transformer_train_step(
         status = TENSOR_ERROR_ALLOCATION;
         goto cleanup;
     }
+    profiler_add_scoped(PROF_BWD_CLS, profiler_now() - section_start);
 
+    section_start = profiler_now();
     status = patch_embedding_backward(
         model->patch_embedding, image, patch_gradient, learning_rate);
+    profiler_add_scoped(PROF_BWD_PATCH, profiler_now() - section_start);
+
+    profiler_add_scoped(PROF_BWD_TOTAL, profiler_now() - backward_start);
 
 cleanup:
     tensor_free(patches);
@@ -791,6 +832,7 @@ cleanup:
     }
     free(block_inputs);
     free(block_outputs);
+    profiler_add(PROF_TRAIN_STEP, profiler_now() - step_start);
     return status;
 }
 

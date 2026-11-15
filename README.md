@@ -104,6 +104,74 @@ Sau mỗi epoch chương trình in:
 - số update thành công và sample lỗi;
 - thời gian epoch và tốc độ update.
 
+## Đo thời gian từng giai đoạn (profiling)
+
+Sau mỗi epoch, chương trình in thêm bảng breakdown để thấy giai đoạn nào chiếm nhiều thời gian:
+
+```text
+=== Epoch 1/1 breakdown ===
+epoch wall        :     4.0205 s
+measured (loop+ev):     4.0205 s  (100.0%)
+unaccounted       :     0.0000 s
+
+stage                                                  total(s)   %wall    ms/call      calls
+---------------------------------------------------------------------------------------
+training loop (samples + data load)                      3.1943    79.5   3194.325          1
+  data load (cv::imread)                                   0.0189     0.5      0.094        200
+  train step (forward + backward + update)                 3.1753    79.0     15.876        200
+    forward                                                  0.4034    10.0      2.017        200
+      ...
+    backward + update                                        2.7715    68.9     13.858        200
+      ...
+evaluation (train + test)                                0.8261    20.5    826.141          1
+  ...
+```
+
+Các cột:
+
+| Cột | Ý nghĩa |
+|---|---|
+| `total(s)` | tổng thời gian tích lũy của stage trong epoch |
+| `%wall` | tỷ lệ so với thời gian epoch |
+| `ms/call` | thời gian trung bình mỗi lần gọi |
+| `calls` | số lần gọi trong epoch |
+
+Cây giai đoạn:
+
+```text
+training loop
+├── data load (cv::imread)
+└── train step
+    ├── forward
+    │   ├── patch embedding / CLS token / positional embedding
+    │   ├── encoder blocks
+    │   │   ├── LayerNorm 1
+    │   │   ├── self-attention (Q/K/V, scores + softmax, output projection)
+    │   │   ├── residual add
+    │   │   ├── LayerNorm 2
+    │   │   └── MLP (linear 1, GELU, linear 2)
+    │   └── classifier
+    ├── cross-entropy loss
+    └── backward + update
+        ├── dL/dCLS feature gradient / classifier update
+        ├── encoder blocks
+        │   ├── forward recompute
+        │   ├── MLP backward (recompute, input grads, weight updates)
+        │   ├── LayerNorm 2 backward / residual / self-attention backward
+        │   └── LayerNorm 1 backward
+        └── positional embedding / CLS token / patch embedding
+evaluation (train + test)
+├── data load / forward / loss
+└── train split / test split
+```
+
+Ghi chú:
+
+- Các stage bên trong layer chỉ được đo khi `profiler_scope` là `PROF_SCOPE_TRAIN`; evaluation chạy với scope tắt nên chi phí eval không bị trộn vào breakdown forward/backward.
+- Profiler dùng `clock_gettime(CLOCK_MONOTONIC)` và chỉ đặt timer quanh từng khối, không đặt trong vòng lặp trong cùng, nên overhead không đáng kể.
+- Bộ đếm là biến global và **chưa thread-safe**, phù hợp với code train tuần tự hiện tại. Khi song song hóa bằng OpenMP cần dùng accumulator riêng cho từng thread (hoặc chỉ đo phần chạy serial).
+- Code profiler: `include/profiler.h`, `src/profiler.c`.
+
 ## Luồng huấn luyện
 
 Mỗi sample đi qua toàn bộ pipeline:

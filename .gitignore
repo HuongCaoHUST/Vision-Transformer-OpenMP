@@ -5,3 +5,5 @@ datasets
 *.pt
 runs
 docs
+*.png
+*.py
