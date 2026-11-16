@@ -650,13 +650,19 @@ TensorStatus vision_transformer_train_step(
     double forward_start;
     double backward_start;
     double section_start;
+    double step_cpu_start;
+    double forward_cpu_start;
+    double backward_cpu_start;
+    double section_cpu_start;
 
     if (model == NULL || image == NULL || loss == NULL || learning_rate <= 0.0f) {
         return TENSOR_ERROR_INVALID_ARGUMENT;
     }
 
     step_start = profiler_now();
+    step_cpu_start = profiler_cpu_now();
     forward_start = step_start;
+    forward_cpu_start = step_cpu_start;
 
     block_inputs = (Tensor **)calloc(
         model->number_of_encoder_blocks, sizeof(*block_inputs));
@@ -712,15 +718,19 @@ TensorStatus vision_transformer_train_step(
     }
 
     profiler_add_scoped(PROF_FWD_TOTAL, profiler_now() - forward_start);
+    profiler_add_cpu_scoped(PROF_FWD_TOTAL, profiler_cpu_now() - forward_cpu_start);
 
     section_start = profiler_now();
+    section_cpu_start = profiler_cpu_now();
     status = cross_entropy_loss(logits, target_class, loss, &gradient);
     profiler_add_scoped(PROF_LOSS, profiler_now() - section_start);
+    profiler_add_cpu_scoped(PROF_LOSS, profiler_cpu_now() - section_cpu_start);
     if (status != TENSOR_OK) {
         goto cleanup;
     }
 
     backward_start = profiler_now();
+    backward_cpu_start = profiler_cpu_now();
 
     /* Compute d(feature) with the old classifier weights before updating them. */
     section_start = profiler_now();
@@ -813,6 +823,7 @@ TensorStatus vision_transformer_train_step(
     profiler_add_scoped(PROF_BWD_PATCH, profiler_now() - section_start);
 
     profiler_add_scoped(PROF_BWD_TOTAL, profiler_now() - backward_start);
+    profiler_add_cpu_scoped(PROF_BWD_TOTAL, profiler_cpu_now() - backward_cpu_start);
 
 cleanup:
     tensor_free(patches);
@@ -833,6 +844,7 @@ cleanup:
     free(block_inputs);
     free(block_outputs);
     profiler_add(PROF_TRAIN_STEP, profiler_now() - step_start);
+    profiler_add_cpu(PROF_TRAIN_STEP, profiler_cpu_now() - step_cpu_start);
     return status;
 }
 

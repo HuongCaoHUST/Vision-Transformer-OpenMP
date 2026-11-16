@@ -82,11 +82,20 @@ typedef enum {
 /* Monotonic wall-clock timestamp in seconds. */
 double profiler_now(void);
 
+/* Process-wide CPU time in seconds, summed over all threads.  A delta of this
+ * value divided by the matching wall-clock delta is the average number of
+ * cores that were busy during the interval. */
+double profiler_cpu_now(void);
+
 /* Accumulate one measured interval for a stage, unconditionally. */
 void profiler_add(ProfileStage stage, double seconds);
 
 /* Same, but ignored unless the scope is PROF_SCOPE_TRAIN. */
 void profiler_add_scoped(ProfileStage stage, double seconds);
+
+/* Accumulate CPU seconds for a stage, next to the wall-clock interval. */
+void profiler_add_cpu(ProfileStage stage, double seconds);
+void profiler_add_cpu_scoped(ProfileStage stage, double seconds);
 
 /* Clear all accumulated counters, usually at the start of an epoch. */
 void profiler_reset(void);
@@ -96,6 +105,7 @@ ProfilerScope profiler_scope_get(void);
 
 double profiler_stage_seconds(ProfileStage stage);
 unsigned long long profiler_stage_calls(ProfileStage stage);
+double profiler_stage_cpu_seconds(ProfileStage stage);
 
 /* Print a hierarchical breakdown; wall_seconds is the wall time of the epoch. */
 void profiler_report(FILE *out, const char *title, double wall_seconds);

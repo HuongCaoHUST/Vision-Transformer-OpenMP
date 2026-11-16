@@ -114,16 +114,16 @@ epoch wall        :     4.0205 s
 measured (loop+ev):     4.0205 s  (100.0%)
 unaccounted       :     0.0000 s
 
-stage                                                  total(s)   %wall    ms/call      calls
----------------------------------------------------------------------------------------
-training loop (samples + data load)                      3.1943    79.5   3194.325          1
-  data load (cv::imread)                                   0.0189     0.5      0.094        200
-  train step (forward + backward + update)                 3.1753    79.0     15.876        200
-    forward                                                  0.4034    10.0      2.017        200
+stage                                                  total(s)   %wall  cores    ms/call      calls
+-----------------------------------------------------------------------------------------------
+training loop (samples + data load)                      3.1943    79.5   3.96   3194.325          1
+  data load (cv::imread)                                   0.0189     0.5   1.00      0.094        200
+  train step (forward + backward + update)                 3.1753    79.0   3.97     15.876        200
+    forward                                                  0.4034    10.0   3.89      2.017        200
       ...
-    backward + update                                        2.7715    68.9     13.858        200
+    backward + update                                        2.7715    68.9   3.96     13.858        200
       ...
-evaluation (train + test)                                0.8261    20.5    826.141          1
+evaluation (train + test)                                0.8261    20.5   1.00    826.141          1
   ...
 ```
 
@@ -133,6 +133,7 @@ Các cột:
 |---|---|
 | `total(s)` | tổng thời gian tích lũy của stage trong epoch |
 | `%wall` | tỷ lệ so với thời gian epoch |
+| `cores` | `CPU time / wall time` của stage, tức số core trung bình đang bận (2.00 = dùng 2 core) |
 | `ms/call` | thời gian trung bình mỗi lần gọi |
 | `calls` | số lần gọi trong epoch |
 
@@ -171,6 +172,118 @@ Ghi chú:
 - Profiler dùng `clock_gettime(CLOCK_MONOTONIC)` và chỉ đặt timer quanh từng khối, không đặt trong vòng lặp trong cùng, nên overhead không đáng kể.
 - Bộ đếm là biến global và **chưa thread-safe**, phù hợp với code train tuần tự hiện tại. Khi song song hóa bằng OpenMP cần dùng accumulator riêng cho từng thread (hoặc chỉ đo phần chạy serial).
 - Code profiler: `include/profiler.h`, `src/profiler.c`.
+
+## Đo mức sử dụng tài nguyên (CPU theo core, RAM)
+
+Song song với profiler thời gian, chương trình lấy snapshot tài nguyên ở đầu và cuối mỗi epoch rồi in phần chênh lệch:
+
+```text
+=== Resource usage: Epoch 1/1 ===
+wall time           :   2.1217 s
+process CPU (u+s)   :   8.4271 s  -> 3.97 cores busy on average
+                        99.3% of 4 requested threads | system busy 61.8%
+background/other    :     1.44 cores busy (measurement noise)
+memory              : RSS 54.3 MB | peak 54.3 MB | VSZ 201.6 MB
+faults / switches   : minor +130 | major +0 | vol ctx +3 | invol ctx +890 | threads 4
+per-core busy %      : cpu0   22.1% cpu1   78.7% cpu2   92.9% cpu3   99.5%
+per-core busy %      : cpu4   99.5% cpu5   45.5% cpu6   28.4% cpu7   25.4%
+                      4 core(s) above 50% | busiest 99.5% | quietest 22.1%
+note: per-core % is system-wide (other processes included); compare with background/other above.
+```
+
+Cách đọc:
+
+| Dòng | Ý nghĩa |
+|---|---|
+| `process CPU (u+s)` | tổng CPU time của mọi thread (user + system), lấy từ `getrusage(RUSAGE_SELF)` |
+| `cores busy` | `process CPU / wall` — **số core trung bình thực sự bận**; lý tưởng bằng số thread |
+| `% of N requested` | hiệu suất song song so với `OMP_NUM_THREADS`; thấp nghĩa là còn nhiều đoạn serial |
+| `system busy` | % thời gian tất cả logical CPU không idle, từ `/proc/stat` |
+| `background/other` | `system busy` trừ phần của process — dùng để phát hiện máy đang có tải khác |
+| `per-core busy %` | % bận của từng logical CPU, tính từ delta các cột trong `/proc/stat` |
+| `memory` | `VmRSS`, `VmHWM` (đỉnh RSS) và `VmSize` từ `/proc/self/status` |
+| `faults / switches` | page fault và context switch (voluntary/involuntary) trong epoch |
+| `threads` | số thread của process ở cuối epoch (OpenMP pool + main) |
+
+Cột `cores` trong bảng profiler cũng dùng cùng ý tưởng: `CPU time của stage / wall time của stage`. Ví dụ `backward + update` = 3.96 nghĩa là stage đó dùng trung bình ~4 core, còn `cross-entropy loss` = 1.00 nghĩa là hoàn toàn serial. Stage nào không có số đo (các stage con bên trong layer) sẽ hiện `-`.
+
+### Xuất CSV để vẽ biểu đồ
+
+```bash
+RESOURCE_CSV=runs/resource.csv OMP_NUM_THREADS=4 ./build/train_cifar10 3 200
+```
+
+Mỗi epoch một dòng: `epoch,threads,requested_threads,wall_s,cpu_s,cores_busy,util_pct,rss_mb,peak_rss_mb,vsz_mb,minor_faults,major_faults,vol_ctx_sw,invol_ctx_sw,core0_pct,...,coreN_pct`. Số cột `coreN_pct` bằng số logical CPU của máy.
+
+### Log theo thời gian (lấy mẫu mỗi N ms)
+
+Ngoài snapshot theo epoch, có một sampler chạy nền lấy mẫu theo chu kỳ:
+
+```bash
+RESOURCE_SAMPLE_MS=2000 OMP_NUM_THREADS=4 ./build/train_cifar10 3 200
+```
+
+Mỗi mẫu in một dòng:
+
+```text
+Resource sampling every 2000 ms -> runs/resource_samples.csv
+[res    2.00s] 3.99 cores | RSS  54.4 MB (peak  54.4) | core%  94  90  23 100  28  31 100  29
+[res    4.00s] 3.97 cores | RSS  54.4 MB (peak  54.4) | core% 100 100  26 100  32  30 100  40
+[res    6.00s] 3.98 cores | RSS  54.4 MB (peak  54.4) | core% 100 100  24 100  36  26  99  38
+```
+
+Cột `t_s` là thời gian kể từ lúc bắt đầu train. Mỗi dòng là trung bình của **khoảng giữa hai mẫu**, không phải trung bình cộng dồn, nên nhìn được dao động theo thời gian (ví dụ đoạn eval dùng 1 core, đoạn MLP dùng 4 core).
+
+Biến môi trường:
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `RESOURCE_SAMPLE_MS` | không set (tắt) | chu kỳ lấy mẫu, tính bằng ms; set để bật sampler |
+| `RESOURCE_SAMPLE_CSV` | `runs/resource_samples.csv` | file CSV của chuỗi mẫu |
+| `RESOURCE_SAMPLE_PRINT` | `1` | `0` để tắt các dòng `[res ...]` trên stdout, chỉ ghi CSV |
+| `RESOURCE_CSV` | không set | CSV tổng hợp theo epoch (mục trước) |
+
+CSV mẫu: `t_s,cpu_s,cores_busy,rss_mb,peak_rss_mb,threads,vol_ctx_sw,invol_ctx_sw,core0_pct,...,coreN_pct` — mỗi dòng là một mẫu, sẵn sàng để vẽ bằng gnuplot/pandas.
+
+Lưu ý:
+
+- Sampler là **một thread thêm** (process sẽ có 5 thread khi `OMP_NUM_THREADS=4`). Mỗi mẫu chỉ tốn vài chục µs đọc `/proc`, nhưng thread này vẫn tranh CPU với pool OpenMP. Với chu kỳ 2 s, ảnh hưởng nằm trong nhiễu đo; với chu kỳ 100 ms vẫn dùng được nhưng nên so sánh với lần chạy không bật sampler.
+- Sampler chỉ đọc `/proc` + `getrusage`, không can thiệp dữ liệu train, nên loss không đổi.
+- Muốn **không** thêm thread nào vào process thì dùng công cụ ngoài (`pidstat 1`) thay vì sampler.
+
+### Lưu ý khi đọc số
+
+- `per-core busy %` là **toàn hệ thống**, không riêng process này. Đo trên máy rảnh và kiểm tra `background/other` gần 0 để có số sạch.
+- `cores busy` tính cả thời gian thread OpenMP **spin-wait** giữa các vùng song song. libgomp mặc định quay vòng chờ một lúc rồi mới ngủ, nên các stage serial như `data load` có thể hiện `cores` > 1. So sánh hai chế độ:
+
+  ```bash
+  OMP_NUM_THREADS=4 ./build/train_cifar10 1 200                          # spin-wait (mặc định)
+  OMP_WAIT_POLICY=passive OMP_NUM_THREADS=4 ./build/train_cifar10 1 200  # ngủ khi chờ
+  ```
+
+  Trên máy 4 core / 8 thread: mặc định ~3.94 cores busy và 2.34 s; `passive` ~2.07 cores busy và 2.72 s nhưng ~32k voluntary context switch mỗi epoch. Spin-wait tốn CPU nhưng epoch nhanh hơn ~16%. Muốn đo "CPU hữu ích" thì dùng `passive`; muốn đo throughput thì để mặc định.
+- RSS rất nhỏ (~54 MB) vì dataset đọc từng ảnh và model chỉ 64 chiều embedding — bộ nhớ không phải nút thắt ở cấu hình này.
+- `resource_monitor` chỉ đọc `/proc` và `getrusage`, không tạo thread, không ảnh hưởng kết quả toán học (loss vẫn `2.403251` như trước khi thêm).
+
+### Công cụ ngoài (khi cần chi tiết hơn)
+
+```bash
+# CPU theo core, RSS, context switch của process đang chạy, mỗi 1 giây
+pidstat -u -r -w -p $(pgrep -n train_cifar10) 1
+
+# peak RSS + page fault + context switch của cả lần chạy
+/usr/bin/time -v env OMP_NUM_THREADS=4 ./build/train_cifar10 1 200
+
+# IPC, cache miss, branch miss; -r 3 để lấy trung bình nhiều lần
+perf stat -r 3 -e task-clock,cycles,instructions,cache-misses,branches ./build/train_cifar10 1 200
+
+# Nếu chạy trong container / cgroup v2
+cat /sys/fs/cgroup/cpu.stat /sys/fs/cgroup/memory.peak
+```
+
+`pidstat` và `perf` cho số chính xác hơn nhưng không gắn được với từng epoch/stage; logger trong chương trình trả lời trực tiếp câu hỏi "epoch này dùng bao nhiêu core, tốn bao nhiêu RAM, stage nào chưa song song".
+
+Code: `include/resource_monitor.h`, `src/resource_monitor.c`.
 
 ## Luồng huấn luyện
 

@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 
@@ -9,6 +10,7 @@
 #include "cifar10_dataset.hpp"
 #include "cross_entropy.h"
 #include "profiler.h"
+#include "resource_monitor.h"
 #include "tensor.h"
 #include "vision_transformer.h"
 
@@ -145,14 +147,60 @@ int main(int argc, char **argv)
     }
 
     const double training_start = omp_get_wtime();
+    const int requested_threads = omp_get_max_threads();
+    ResourceSnapshot run_begin;
+    FILE *resource_csv = nullptr;
+    FILE *resource_samples_csv = nullptr;
+    const char *resource_csv_path = getenv("RESOURCE_CSV");
+    const char *sample_ms_env = getenv("RESOURCE_SAMPLE_MS");
+
+    if (resource_csv_path != nullptr && resource_csv_path[0] != '\0') {
+        resource_csv = fopen(resource_csv_path, "w");
+        if (resource_csv == nullptr) {
+            cerr << "Unable to open resource CSV: " << resource_csv_path << '\n';
+        }
+    }
+
+    if (sample_ms_env != nullptr && atof(sample_ms_env) > 0.0) {
+        const char *sample_path = getenv("RESOURCE_SAMPLE_CSV");
+        const char *print_env = getenv("RESOURCE_SAMPLE_PRINT");
+        FILE *sample_log = (print_env != nullptr && strcmp(print_env, "0") == 0)
+            ? nullptr
+            : stdout;
+        const char *default_sample_path = "runs/resource_samples.csv";
+
+        if (sample_path == nullptr || sample_path[0] == '\0') {
+            sample_path = default_sample_path;
+        }
+        resource_samples_csv = fopen(sample_path, "w");
+        if (resource_samples_csv == nullptr) {
+            cerr << "Unable to open resource sample CSV: " << sample_path << '\n';
+        }
+        if (resource_sampler_start(atof(sample_ms_env) / 1000.0,
+                                   resource_samples_csv, sample_log) != 0) {
+            cerr << "Unable to start the resource sampler\n";
+        } else {
+            cout << "Resource sampling every " << sample_ms_env << " ms";
+            if (resource_samples_csv != nullptr) {
+                cout << " -> " << sample_path;
+            }
+            cout << '\n';
+        }
+    }
+
+    resource_snapshot(&run_begin);
     profiler_reset();
     for (size_t epoch = 0; epoch < epochs; ++epoch) {
         const double epoch_start = omp_get_wtime();
+        ResourceSnapshot resource_begin;
+        ResourceSnapshot resource_end;
         size_t successful_updates = 0;
         size_t failed_updates = 0;
 
+        resource_snapshot(&resource_begin);
         profiler_scope_set(PROF_SCOPE_TRAIN);
         const double loop_start = profiler_now();
+        const double loop_cpu_start = profiler_cpu_now();
         train_dataset.shuffle(static_cast<uint32_t>(epoch + 1));
         for (size_t index = 0; index < train_dataset.size(); ++index) {
             Tensor *image = nullptr;
@@ -160,8 +208,10 @@ int main(int argc, char **argv)
             float loss = 0.0f;
 
             const double load_start = profiler_now();
+            const double load_cpu_start = profiler_cpu_now();
             const bool loaded = train_dataset.get(index, &image, &label);
             profiler_add(PROF_DATA_LOAD, profiler_now() - load_start);
+            profiler_add_cpu(PROF_DATA_LOAD, profiler_cpu_now() - load_cpu_start);
 
             if (!loaded
                 || vision_transformer_train_step(
@@ -175,18 +225,22 @@ int main(int argc, char **argv)
             tensor_free(image);
         }
         profiler_add(PROF_TRAIN_LOOP, profiler_now() - loop_start);
+        profiler_add_cpu(PROF_TRAIN_LOOP, profiler_cpu_now() - loop_cpu_start);
         profiler_scope_set(PROF_SCOPE_OFF);
         const double update_seconds = omp_get_wtime() - epoch_start;
 
         EvaluationResult train_result;
         EvaluationResult test_result;
         const double eval_start = profiler_now();
+        const double eval_cpu_start = profiler_cpu_now();
         evaluate_dataset(train_dataset, model, &train_result);
         const double train_eval_end = profiler_now();
         profiler_add(PROF_EVAL_TRAIN, train_eval_end - eval_start);
         evaluate_dataset(test_dataset, model, &test_result);
         profiler_add(PROF_EVAL_TEST, profiler_now() - train_eval_end);
         profiler_add(PROF_EVAL_TOTAL, profiler_now() - eval_start);
+        profiler_add_cpu(PROF_EVAL_TOTAL, profiler_cpu_now() - eval_cpu_start);
+        resource_snapshot(&resource_end);
 
         const double epoch_seconds = omp_get_wtime() - epoch_start;
         cout << "Epoch " << (epoch + 1)
@@ -214,6 +268,17 @@ int main(int argc, char **argv)
         snprintf(report_title, sizeof(report_title),
                  "Epoch %zu/%zu breakdown", epoch + 1, epochs);
         profiler_report(stdout, report_title, epoch_seconds);
+
+        char resource_title[64];
+        snprintf(resource_title, sizeof(resource_title),
+                 "Resource usage: Epoch %zu/%zu", epoch + 1, epochs);
+        resource_report(stdout, resource_title, &resource_begin, &resource_end,
+                        requested_threads);
+        if (resource_csv != nullptr) {
+            resource_write_csv(resource_csv, epoch + 1, &resource_begin,
+                               &resource_end, requested_threads);
+            fflush(resource_csv);
+        }
         profiler_reset();
     }
 
@@ -236,6 +301,19 @@ int main(int argc, char **argv)
 
     cout << "Total training time: " << fixed << setprecision(6)
          << training_seconds << " s\n";
+
+    ResourceSnapshot run_end;
+    resource_snapshot(&run_end);
+    resource_sampler_stop();
+    resource_report(stdout, "Resource usage: whole run", &run_begin, &run_end,
+                    requested_threads);
+    if (resource_csv != nullptr) {
+        fclose(resource_csv);
+    }
+    if (resource_samples_csv != nullptr) {
+        fclose(resource_samples_csv);
+    }
+
     vision_transformer_free(model);
     return EXIT_SUCCESS;
 }

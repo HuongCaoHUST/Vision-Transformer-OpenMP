@@ -4,7 +4,7 @@ PKG_CONFIG ?= pkg-config
 
 TARGET    := build/vision_transformer
 SOURCES   := test.cpp
-TENSOR_OBJECTS := build/tensor.o build/initializer.o build/patch_embedding.o build/cls_token.o build/position_embedding.o build/layer_norm.o build/softmax.o build/multi_head_attention.o build/mlp.o build/transformer_encoder.o build/vision_transformer.o build/cross_entropy.o build/profiler.o
+TENSOR_OBJECTS := build/tensor.o build/initializer.o build/patch_embedding.o build/cls_token.o build/position_embedding.o build/layer_norm.o build/softmax.o build/multi_head_attention.o build/mlp.o build/transformer_encoder.o build/vision_transformer.o build/cross_entropy.o build/profiler.o build/resource_monitor.o
 DATASET_OBJECTS := build/cifar10_dataset.o
 DATASET_TEST := build/test_cifar10
 TRAIN_TEST := build/train_cifar10
@@ -13,7 +13,7 @@ INFERENCE_TEST := build/inference
 
 CPPFLAGS  += $(shell $(PKG_CONFIG) --cflags opencv4 2>/dev/null)
 CFLAGS    ?= -O2
-OMPFLAGS  ?= -fopenmp
+OMPFLAGS  ?= -fopenmp -pthread
 CXXFLAGS  += -std=c++17 -O2 -Wall -Wextra $(OMPFLAGS)
 LDLIBS    += $(shell $(PKG_CONFIG) --libs opencv4 2>/dev/null)
 
@@ -73,6 +73,10 @@ build/transformer_encoder.o: src/transformer_encoder.c include/transformer_encod
 	$(CC) $(CFLAGS) $(OMPFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
 
 build/profiler.o: src/profiler.c include/profiler.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(OMPFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
+
+build/resource_monitor.o: src/resource_monitor.c include/resource_monitor.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(OMPFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Iinclude -c $< -o $@
 

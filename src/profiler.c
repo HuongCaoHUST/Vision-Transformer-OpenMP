@@ -8,6 +8,7 @@
 
 typedef struct {
     double seconds;
+    double cpu_seconds;
     unsigned long long calls;
 } StageCounter;
 
@@ -25,6 +26,17 @@ double profiler_now(void)
     return (double)timestamp.tv_sec + (double)timestamp.tv_nsec * 1e-9;
 }
 
+double profiler_cpu_now(void)
+{
+    struct timespec timestamp;
+
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &timestamp) != 0) {
+        return 0.0;
+    }
+
+    return (double)timestamp.tv_sec + (double)timestamp.tv_nsec * 1e-9;
+}
+
 void profiler_add(ProfileStage stage, double seconds)
 {
     if ((unsigned)stage >= (unsigned)PROF_STAGE_COUNT || seconds < 0.0) {
@@ -33,6 +45,22 @@ void profiler_add(ProfileStage stage, double seconds)
 
     stage_counters[stage].seconds += seconds;
     ++stage_counters[stage].calls;
+}
+
+void profiler_add_cpu(ProfileStage stage, double seconds)
+{
+    if ((unsigned)stage >= (unsigned)PROF_STAGE_COUNT || seconds < 0.0) {
+        return;
+    }
+
+    stage_counters[stage].cpu_seconds += seconds;
+}
+
+void profiler_add_cpu_scoped(ProfileStage stage, double seconds)
+{
+    if (current_scope == PROF_SCOPE_TRAIN) {
+        profiler_add_cpu(stage, seconds);
+    }
 }
 
 void profiler_add_scoped(ProfileStage stage, double seconds)
@@ -73,6 +101,15 @@ unsigned long long profiler_stage_calls(ProfileStage stage)
     }
 
     return stage_counters[stage].calls;
+}
+
+double profiler_stage_cpu_seconds(ProfileStage stage)
+{
+    if ((unsigned)stage >= (unsigned)PROF_STAGE_COUNT) {
+        return 0.0;
+    }
+
+    return stage_counters[stage].cpu_seconds;
 }
 
 typedef struct {
@@ -154,9 +191,14 @@ static void print_entry(
     for (i = 0; i < entry->indent; ++i) {
         fputs("  ", out);
     }
-    fprintf(out, "%-52s %10.4f %7.1f %10.3f %10llu\n",
-            entry->label, counter->seconds, share, milliseconds_per_call,
-            counter->calls);
+    fprintf(out, "%-52s %10.4f %7.1f ", entry->label, counter->seconds, share);
+    if (counter->cpu_seconds > 0.0 && counter->seconds > 0.0) {
+        fprintf(out, "%6.2f", counter->cpu_seconds / counter->seconds);
+    } else {
+        fputs("     -", out);
+    }
+    fprintf(out, " %10.3f %10llu\n",
+            milliseconds_per_call, counter->calls);
 }
 
 void profiler_report(FILE *out, const char *title, double wall_seconds)
@@ -182,17 +224,19 @@ void profiler_report(FILE *out, const char *title, double wall_seconds)
             wall_seconds > 0.0 ? 100.0 * measured_seconds / wall_seconds : 0.0);
     fprintf(out, "unaccounted       : %10.4f s\n", unaccounted_seconds);
     fputc('\n', out);
-    fprintf(out, "%-52s %10s %7s %10s %10s\n",
-            "stage", "total(s)", "%wall", "ms/call", "calls");
-    fputs("---------------------------------------------------------------------------------------\n",
+    fprintf(out, "%-52s %10s %7s %6s %10s %10s\n",
+            "stage", "total(s)", "%wall", "cores", "ms/call", "calls");
+    fputs("-----------------------------------------------------------------------------------------------\n",
           out);
 
     for (i = 0; i < sizeof(report_entries) / sizeof(report_entries[0]); ++i) {
         print_entry(out, &report_entries[i], wall_seconds);
     }
 
-    fputs("---------------------------------------------------------------------------------------\n",
+    fputs("-----------------------------------------------------------------------------------------------\n",
           out);
     fputs("note: layer rows are measured only in the training scope; evaluation is reported separately.\n",
+          out);
+    fputs("note: cores = process CPU time / wall time for that stage (2.0 means two cores busy).\n",
           out);
 }
