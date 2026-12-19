@@ -1,0 +1,239 @@
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include <omp.h>
+
+#include "cifar10_dataset.hpp"
+#include "opencl_vit.h"
+#include "tensor.h"
+#include "vision_transformer.h"
+
+using namespace std;
+
+static constexpr size_t kMaxClasses = 64;
+
+struct EvalResult {
+    float total_loss = 0.0f;
+    size_t successful = 0;
+    size_t failed = 0;
+    size_t correct = 0;
+    size_t num_classes = 0;
+    size_t true_count[kMaxClasses] = {};
+    size_t pred_count[kMaxClasses] = {};
+    size_t correct_count[kMaxClasses] = {};
+};
+
+struct Metrics {
+    double accuracy = 0.0;
+    double precision = 0.0;
+    double recall = 0.0;
+    double f1 = 0.0;
+};
+
+static float average_loss(const EvalResult &r)
+{
+    return r.successful == 0 ? 0.0f : r.total_loss / (float)r.successful;
+}
+
+static Metrics metrics(const EvalResult &r)
+{
+    Metrics m;
+    if (r.successful > 0) {
+        m.accuracy = 100.0 * (double)r.correct / (double)r.successful;
+    }
+    double ps = 0.0, rs = 0.0;
+    size_t used = 0;
+    for (size_t c = 0; c < r.num_classes; ++c) {
+        if (r.true_count[c] + r.pred_count[c] == 0) {
+            continue;
+        }
+        if (r.pred_count[c] > 0) {
+            ps += (double)r.correct_count[c] / (double)r.pred_count[c];
+        }
+        if (r.true_count[c] > 0) {
+            rs += (double)r.correct_count[c] / (double)r.true_count[c];
+        }
+        ++used;
+    }
+    if (used > 0) {
+        m.precision = 100.0 * ps / (double)used;
+        m.recall = 100.0 * rs / (double)used;
+    }
+    if (m.precision + m.recall > 0.0) {
+        m.f1 = 2.0 * m.precision * m.recall / (m.precision + m.recall);
+    }
+    return m;
+}
+
+/* Batch evaluation on the GPU (forward-only), metrics computed on the host. */
+static void evaluate_gpu(GpuVit *gpu, const Cifar10Dataset &ds, size_t batch_size,
+                         vector<float> &images, vector<size_t> &labels,
+                         vector<float> &logits, EvalResult *r)
+{
+    *r = EvalResult{};
+    size_t i = 0;
+    while (i < ds.size()) {
+        size_t n = min(batch_size, ds.size() - i);
+        for (size_t b = 0; b < n; ++b) {
+            Tensor *img = nullptr;
+            size_t lab = 0;
+            if (!ds.get(i + b, &img, &lab)) {
+                continue;
+            }
+            memcpy(&images[b * 32 * 32 * 3], tensor_data(img), sizeof(float) * 32 * 32 * 3);
+            labels[b] = lab;
+            tensor_free(img);
+        }
+        if (gpu_vit_forward(gpu, images.data(), n, logits.data()) != 0) {
+            ++r->failed;
+            i += n;
+            continue;
+        }
+        for (size_t b = 0; b < n; ++b) {
+            const float *ld = &logits[b * 10];
+            size_t pred = 0;
+            float maxv = ld[0];
+            for (size_t c = 1; c < 10; ++c) {
+                if (ld[c] > ld[pred]) {
+                    pred = c;
+                }
+                if (ld[c] > maxv) {
+                    maxv = ld[c];
+                }
+            }
+            size_t label = labels[b];
+            float sum = 0.0f;
+            for (size_t c = 0; c < 10; ++c) {
+                sum += expf(ld[c] - maxv);
+            }
+            r->total_loss += logf(sum) + maxv - ld[label];
+            ++r->successful;
+            if (pred == label) {
+                ++r->correct;
+                ++r->correct_count[label];
+            }
+            if (label < kMaxClasses && pred < kMaxClasses) {
+                r->num_classes = 10;
+                ++r->true_count[label];
+                ++r->pred_count[pred];
+            }
+        }
+        i += n;
+    }
+}
+
+int main(int argc, char **argv)
+{
+    const size_t epochs = argc > 1 ? strtoul(argv[1], nullptr, 10) : 1;
+    const size_t max_samples = argc > 2 ? strtoul(argv[2], nullptr, 10) : 100;
+    const size_t batch_size = argc > 3 ? strtoul(argv[3], nullptr, 10) : 32;
+    const char *weights_path = argc > 4 ? argv[4] : nullptr;
+    const float lr = 0.001f;
+
+    if (epochs == 0 || batch_size == 0) {
+        fprintf(stderr, "epochs and batch_size must be > 0\n");
+        return EXIT_FAILURE;
+    }
+
+    Cifar10Dataset train_ds("datasets/cifar10", "train", max_samples);
+    Cifar10Dataset test_ds("datasets/cifar10", "test", max_samples);
+    if (train_ds.size() == 0) {
+        fprintf(stderr, "The CIFAR-10 training dataset is empty\n");
+        return EXIT_FAILURE;
+    }
+
+    VisionTransformer *model = vision_transformer_create(32, 32, 8, 3, 64, 4, 256, 2, 10);
+    if (model == nullptr) {
+        fprintf(stderr, "Unable to create ViT\n");
+        return EXIT_FAILURE;
+    }
+
+    GpuVit *gpu = gpu_vit_create(model, batch_size);
+    if (gpu == nullptr) {
+        fprintf(stderr, "Unable to create OpenCL ViT backend (is a GPU/OpenCL ICD available?)\n");
+        return EXIT_FAILURE;
+    }
+
+    printf("Training samples: %zu\n", train_ds.size());
+    printf("Evaluation samples: %zu\n", test_ds.size());
+    printf("Epochs: %zu\n", epochs);
+    printf("Batch size: %zu\n", batch_size);
+    printf("Learning rate: %.4f\n", lr);
+    printf("Parameters: %zu\n", gpu_vit_parameter_count(gpu));
+
+    vector<float> images(batch_size * 32 * 32 * 3);
+    vector<size_t> labels(batch_size);
+    vector<float> logits(batch_size * 10);
+
+    for (size_t epoch = 0; epoch < epochs; ++epoch) {
+        const double t0 = omp_get_wtime();
+        train_ds.shuffle((uint32_t)(epoch + 1));
+
+        double loss_sum = 0.0;
+        size_t updates = 0;
+        size_t i = 0;
+        const double train_t0 = omp_get_wtime();
+        while (i < train_ds.size()) {
+            size_t n = min(batch_size, train_ds.size() - i);
+            for (size_t b = 0; b < n; ++b) {
+                Tensor *img = nullptr;
+                size_t lab = 0;
+                if (!train_ds.get(i + b, &img, &lab)) {
+                    continue;
+                }
+                memcpy(&images[b * 32 * 32 * 3], tensor_data(img), sizeof(float) * 32 * 32 * 3);
+                labels[b] = lab;
+                tensor_free(img);
+            }
+            float loss = 0.0f;
+            if (gpu_vit_train_batch(gpu, images.data(), labels.data(), n, lr, &loss) != 0) {
+                fprintf(stderr, "GPU training failed at epoch %zu\n", epoch + 1);
+                return EXIT_FAILURE;
+            }
+            loss_sum += (double)loss * (double)n;
+            updates += n;
+            i += n;
+        }
+        const double train_seconds = omp_get_wtime() - train_t0;
+        const float train_loss = updates == 0 ? 0.0f : (float)(loss_sum / (double)updates);
+
+        EvalResult tr, te;
+        evaluate_gpu(gpu, train_ds, batch_size, images, labels, logits, &tr);
+        evaluate_gpu(gpu, test_ds, batch_size, images, labels, logits, &te);
+        const double epoch_seconds = omp_get_wtime() - t0;
+        Metrics mt = metrics(tr);
+        Metrics me = metrics(te);
+
+        printf("Epoch %zu/%zu - train loss: %.6f - train accuracy: %.2f%% - "
+               "train precision: %.2f%% - train recall: %.2f%% - train f1: %.2f%% - "
+               "test loss: %.6f - test accuracy: %.2f%% - test precision: %.2f%% - "
+               "test recall: %.2f%% - test f1: %.2f%% - "
+               "updates: %zu - time: %.3f s - samples/s: %.1f\n",
+               epoch + 1, epochs, train_loss, mt.accuracy, mt.precision, mt.recall, mt.f1,
+               average_loss(te), me.accuracy, me.precision, me.recall, me.f1,
+               updates, epoch_seconds,
+               epoch_seconds > 0.0 ? (double)updates / epoch_seconds : 0.0);
+        printf("  train loop: %.3f s (%.1f samples/s), eval: %.3f s\n",
+               train_seconds,
+               train_seconds > 0.0 ? (double)updates / train_seconds : 0.0,
+               epoch_seconds - train_seconds);
+        fflush(stdout);
+    }
+
+    if (weights_path != nullptr) {
+        gpu_vit_sync_to_cpu(gpu, model);
+        if (vision_transformer_save_weights(model, weights_path) != TENSOR_OK) {
+            fprintf(stderr, "Unable to save weights to %s\n", weights_path);
+        } else {
+            printf("Weights saved to %s\n", weights_path);
+        }
+    }
+
+    gpu_vit_free(gpu);
+    vision_transformer_free(model);
+    return EXIT_SUCCESS;
+}

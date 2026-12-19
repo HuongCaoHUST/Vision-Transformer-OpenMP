@@ -32,6 +32,12 @@ Tensor *patch_embedding_forward(
 size_t patch_embedding_num_patches(const PatchEmbedding *layer);
 size_t patch_embedding_patch_dimension(const PatchEmbedding *layer);
 size_t patch_embedding_embedding_dimension(const PatchEmbedding *layer);
+size_t patch_embedding_image_height(const PatchEmbedding *layer);
+size_t patch_embedding_image_width(const PatchEmbedding *layer);
+size_t patch_embedding_patch_size(const PatchEmbedding *layer);
+size_t patch_embedding_channels(const PatchEmbedding *layer);
+size_t patch_embedding_patches_per_row(const PatchEmbedding *layer);
+size_t patch_embedding_patches_per_column(const PatchEmbedding *layer);
 
 /* Accessors are provided so training code can update the parameters later. */
 float *patch_embedding_weights_mut(PatchEmbedding *layer);

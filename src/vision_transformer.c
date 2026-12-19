@@ -948,3 +948,38 @@ size_t vision_transformer_number_of_blocks(const VisionTransformer *model)
 {
     return model == NULL ? 0 : model->number_of_encoder_blocks;
 }
+
+PatchEmbedding *vision_transformer_patch_embedding_mut(VisionTransformer *model)
+{
+    return model == NULL ? NULL : model->patch_embedding;
+}
+
+TransformerEncoder *vision_transformer_encoder_block_mut(
+    VisionTransformer *model,
+    size_t index)
+{
+    if (model == NULL || index >= model->number_of_encoder_blocks) {
+        return NULL;
+    }
+    return model->encoder_blocks[index];
+}
+
+float *vision_transformer_classifier_weight_mut(VisionTransformer *model)
+{
+    return model == NULL ? NULL : tensor_data_mut(model->classifier_weight);
+}
+
+float *vision_transformer_classifier_bias_mut(VisionTransformer *model)
+{
+    return model == NULL ? NULL : tensor_data_mut(model->classifier_bias);
+}
+
+float *vision_transformer_cls_token_data_mut(VisionTransformer *model)
+{
+    return model == NULL ? NULL : cls_token_data_mut(model->cls_token);
+}
+
+float *vision_transformer_position_embedding_data_mut(VisionTransformer *model)
+{
+    return model == NULL ? NULL : position_embedding_data_mut(model->position_embedding);
+}

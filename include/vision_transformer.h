@@ -10,6 +10,8 @@ extern "C" {
 #endif
 
 typedef struct VisionTransformer VisionTransformer;
+typedef struct PatchEmbedding PatchEmbedding;
+typedef struct TransformerEncoder TransformerEncoder;
 
 VisionTransformer *vision_transformer_create(
     size_t image_height,
@@ -58,6 +60,19 @@ TensorStatus vision_transformer_train_step(
 
 size_t vision_transformer_number_of_classes(const VisionTransformer *model);
 size_t vision_transformer_number_of_blocks(const VisionTransformer *model);
+
+/*
+ * Parameter accessors used by the OpenCL backend to pack/unpack the raw float
+ * arrays.  The layout matches vision_transformer_save_weights exactly.
+ */
+PatchEmbedding *vision_transformer_patch_embedding_mut(VisionTransformer *model);
+TransformerEncoder *vision_transformer_encoder_block_mut(
+    VisionTransformer *model,
+    size_t index);
+float *vision_transformer_classifier_weight_mut(VisionTransformer *model);
+float *vision_transformer_classifier_bias_mut(VisionTransformer *model);
+float *vision_transformer_cls_token_data_mut(VisionTransformer *model);
+float *vision_transformer_position_embedding_data_mut(VisionTransformer *model);
 
 #ifdef __cplusplus
 }

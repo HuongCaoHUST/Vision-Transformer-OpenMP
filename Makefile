@@ -10,6 +10,10 @@ DATASET_TEST := build/test_cifar10
 TRAIN_TEST := build/train_cifar10
 PATCH_TEST := build/test_patch_embedding
 INFERENCE_TEST := build/inference
+OPENCL_OBJECT := build/opencl_vit.o
+OPENCL_LIBS := -lOpenCL
+GPU_TEST := build/test_opencl_vit
+GPU_TRAIN := build/train_cifar10_gpu
 
 CPPFLAGS  += $(shell $(PKG_CONFIG) --cflags opencv4 2>/dev/null)
 CFLAGS    ?= -O2
@@ -17,7 +21,7 @@ OMPFLAGS  ?= -fopenmp -pthread
 CXXFLAGS  += -std=c++17 -O2 -Wall -Wextra $(OMPFLAGS)
 LDLIBS    += $(shell $(PKG_CONFIG) --libs opencv4 2>/dev/null)
 
-.PHONY: all run test-patches test-cifar10 train-cifar10 inference metrics-from-log clean help
+.PHONY: all run test-patches test-cifar10 train-cifar10 inference test-opencl train-cifar10-gpu metrics-from-log clean help
 
 VALIDATION_CSV ?= runs/validation_metrics.csv
 LOG_FILE       ?= log
@@ -122,6 +126,24 @@ $(INFERENCE_TEST): inference.cpp $(TENSOR_OBJECTS)
 inference: $(INFERENCE_TEST)
 	./$(INFERENCE_TEST) $(IMAGE) $(WEIGHTS)
 
+build/opencl_vit.o: src/opencl_vit.c include/opencl_vit.h include/vision_transformer.h include/tensor.h include/patch_embedding.h include/cls_token.h include/position_embedding.h include/transformer_encoder.h include/multi_head_attention.h include/mlp.h include/layer_norm.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Iinclude -c $< -o $@
+
+$(GPU_TEST): test_opencl_vit.cpp $(DATASET_OBJECTS) $(TENSOR_OBJECTS) $(OPENCL_OBJECT)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Iinclude $^ $(LDFLAGS) $(LDLIBS) $(OPENCL_LIBS) -o $@
+
+test-opencl: $(GPU_TEST)
+	./$(GPU_TEST)
+
+$(GPU_TRAIN): train_cifar10_gpu.cpp $(DATASET_OBJECTS) $(TENSOR_OBJECTS) $(OPENCL_OBJECT)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Iinclude $^ $(LDFLAGS) $(LDLIBS) $(OPENCL_LIBS) -o $@
+
+train-cifar10-gpu: $(GPU_TRAIN)
+	./$(GPU_TRAIN) $(GPU_EPOCHS) $(GPU_SAMPLES) $(GPU_BATCH) $(GPU_WEIGHTS)
+
 clean:
 	rm -rf build
 
@@ -129,6 +151,8 @@ help:
 	@echo "Available commands:"
 	@echo "  make        - Build the program"
 	@echo "  make run    - Build and run the program"
-	@echo "  make train-cifar10  - Train on CIFAR-10"
+	@echo "  make train-cifar10  - Train on CIFAR-10 (CPU + OpenMP)"
+	@echo "  make train-cifar10-gpu - Train on CIFAR-10 (GPU + OpenCL)"
+	@echo "  make test-opencl   - Correctness test for the OpenCL backend"
 	@echo "  make metrics-from-log - Parse 'log' into runs/validation_metrics.csv"
 	@echo "  make clean  - Remove build files"

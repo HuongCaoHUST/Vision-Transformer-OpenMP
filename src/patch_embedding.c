@@ -182,6 +182,36 @@ size_t patch_embedding_embedding_dimension(const PatchEmbedding *layer)
     return layer == NULL ? 0 : layer->embedding_dimension;
 }
 
+size_t patch_embedding_image_height(const PatchEmbedding *layer)
+{
+    return layer == NULL ? 0 : layer->image_height;
+}
+
+size_t patch_embedding_image_width(const PatchEmbedding *layer)
+{
+    return layer == NULL ? 0 : layer->image_width;
+}
+
+size_t patch_embedding_patch_size(const PatchEmbedding *layer)
+{
+    return layer == NULL ? 0 : layer->patch_size;
+}
+
+size_t patch_embedding_channels(const PatchEmbedding *layer)
+{
+    return layer == NULL ? 0 : layer->channels;
+}
+
+size_t patch_embedding_patches_per_row(const PatchEmbedding *layer)
+{
+    return layer == NULL ? 0 : layer->patches_per_row;
+}
+
+size_t patch_embedding_patches_per_column(const PatchEmbedding *layer)
+{
+    return layer == NULL ? 0 : layer->patches_per_column;
+}
+
 float *patch_embedding_weights_mut(PatchEmbedding *layer)
 {
     return layer == NULL ? NULL : tensor_data_mut(layer->weights);

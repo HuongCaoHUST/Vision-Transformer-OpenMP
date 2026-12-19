@@ -97,6 +97,47 @@ max_samples  = 100
 learning_rate = 0.001
 ```
 
+## Huấn luyện trên GPU (OpenCL / Intel Iris Xe)
+
+Ngoài trainer CPU + OpenMP (`train_cifar10`) còn có một backend **OpenCL** chạy toàn bộ forward + backward trên GPU (Intel Iris Xe) theo **minibatch SGD**:
+
+```bash
+make train-cifar10-gpu GPU_EPOCHS=5 GPU_SAMPLES=5000 GPU_BATCH=32
+# hoặc trực tiếp
+./build/train_cifar10_gpu [số_epoch] [số_sample_tối_đa] [batch_size] [file_weights_output]
+```
+
+Tham số mặc định: `epochs=1`, `max_samples=100`, `batch_size=32`. `0` ở sample nghĩa là toàn bộ split.
+
+### Điểm khác so với trainer CPU
+
+| Khía cạnh | CPU `train_cifar10` | GPU `train_cifar10_gpu` |
+|---|---|---|
+| Thiết bị | CPU, OpenMP (8 thread) | Intel Iris Xe, OpenCL |
+| Cập nhật tham số | online SGD (1 sample = 1 update) | minibatch SGD (1 batch = 1 update) |
+| Loss/gradient | chính xác theo CPU | float32, thứ tự cộng FMA có thể khác CPU → **gần đúng, không bit-identical** |
+| Đánh giá mỗi epoch | CPU forward | GPU forward (logits đọc về host để tính metric) |
+
+Vì minibatch gộp gradient nên **số lần update mỗi epoch ít hơn** (5000 sample ÷ batch 32 = 156 update, trong khi online SGD là 5000 update). Kết quả là accuracy mỗi epoch thấp hơn một chút so với online SGD với cùng số epoch; muốn tương đương thì tăng số epoch hoặc chỉnh `lr`.
+
+### Kiểm chứng đúng (test)
+
+```bash
+make test-opencl
+```
+
+Test này so khớp logits GPU với CPU ở cùng điểm khởi tạo (sai khác ~1e-6) và **gradient-check bằng sai phân hữu hạn** trên một số tham số (sai số tương đối ~1e-4).
+
+### Số liệu tham khảo (i5-11320H, Iris Xe, 5000 sample)
+
+| | train (s) | eval (s) | tổng epoch (s) |
+|---|---|---|---|
+| CPU online SGD (8 thread) | ~43 | ~18 | ~61 |
+| GPU minibatch (batch 32) | ~5.7 | ~4.4 (chủ yếu `cv::imread`) | ~10 |
+
+Trainer GPU nhanh hơn ~7× ở phần tính toán; khâu đọc ảnh (`cv::imread`) vẫn là nút thắt chung cho cả hai. Kernel nguồn nằm ở `src/opencl_vit_kernels.cl`, host ở `src/opencl_vit.c`, có thể trỏ tới file kernel khác bằng biến `OPENCL_VIT_KERNELS`.
+
+
 Sau mỗi epoch chương trình in:
 
 - train loss/accuracy/precision/recall/F1 sau khi hoàn tất toàn bộ update của epoch;
