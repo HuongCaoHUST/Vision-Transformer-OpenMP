@@ -17,7 +17,10 @@ OMPFLAGS  ?= -fopenmp -pthread
 CXXFLAGS  += -std=c++17 -O2 -Wall -Wextra $(OMPFLAGS)
 LDLIBS    += $(shell $(PKG_CONFIG) --libs opencv4 2>/dev/null)
 
-.PHONY: all run test-patches test-cifar10 train-cifar10 inference clean help
+.PHONY: all run test-patches test-cifar10 train-cifar10 inference metrics-from-log clean help
+
+VALIDATION_CSV ?= runs/validation_metrics.csv
+LOG_FILE       ?= log
 
 all: $(TARGET)
 
@@ -27,6 +30,9 @@ $(TARGET): $(SOURCES)
 
 run: $(TARGET)
 	./$(TARGET)
+
+metrics-from-log:
+	./scripts/log_to_csv.sh $(LOG_FILE) $(VALIDATION_CSV)
 
 build/tensor.o: src/tensor.c include/tensor.h
 	@mkdir -p $(dir $@)
@@ -123,4 +129,6 @@ help:
 	@echo "Available commands:"
 	@echo "  make        - Build the program"
 	@echo "  make run    - Build and run the program"
+	@echo "  make train-cifar10  - Train on CIFAR-10"
+	@echo "  make metrics-from-log - Parse 'log' into runs/validation_metrics.csv"
 	@echo "  make clean  - Remove build files"

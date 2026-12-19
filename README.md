@@ -99,10 +99,126 @@ learning_rate = 0.001
 
 Sau mỗi epoch chương trình in:
 
-- train loss/accuracy sau khi hoàn tất toàn bộ update của epoch;
-- test loss/accuracy;
+- train loss/accuracy/precision/recall/F1 sau khi hoàn tất toàn bộ update của epoch;
+- test loss/accuracy/precision/recall/F1;
 - số update thành công và sample lỗi;
 - thời gian epoch và tốc độ update.
+
+## Log từng batch (theo dõi từng bước)
+
+Vì batch size = 1, mỗi batch là một sample, nên mặc định chương trình in **một dòng cho mỗi batch**:
+
+```text
+Per-batch log: every batch (BATCH_LOG=0 to disable)
+Epoch 1/1 - batch 1/5 - loss: 3.967950 - avg step loss: 3.967950 - lr: 0.001000 - samples/s: 146.57 - elapsed: 0.01 s
+Epoch 1/1 - batch 2/5 - loss: 3.513950 - avg step loss: 3.740950 - lr: 0.001000 - samples/s: 160.55 - elapsed: 0.01 s
+Epoch 1/1 - batch 3/5 - loss: 0.708376 - avg step loss: 2.730092 - lr: 0.001000 - samples/s: 162.51 - elapsed: 0.02 s
+```
+
+| Trường | Ý nghĩa |
+|---|---|
+| `batch i/N` | sample thứ `i` trong epoch (dataset đã shuffle) |
+| `loss` | cross-entropy của riêng batch này, đo **trước** khi update |
+| `avg step loss` | trung bình `loss` của các batch đã chạy trong epoch |
+| `lr` | learning rate hiện tại |
+| `samples/s` | tốc độ trung bình từ đầu epoch (sample/s, bằng update/s vì batch = 1) |
+| `elapsed` | thời gian từ đầu epoch tới batch này |
+
+Dòng được `flush` ngay, nên xem được real-time kể cả khi pipe qua `tee`/file. Nếu một batch lỗi (đọc ảnh hỏng, `train_step` trả lỗi) thì in `... - failed` để không bị hụt số thứ tự.
+
+| Biến môi trường | Mặc định | Ý nghĩa |
+|---|---|---|
+| `BATCH_LOG` | bật | `0` hoặc `off` để tắt log từng batch |
+| `BATCH_LOG_EVERY` | `1` | chỉ in mỗi N batch (ví dụ `50`); batch cuối của epoch luôn được in |
+
+```bash
+# in mọi batch
+OMP_NUM_THREADS=4 ./build/train_cifar10 5 50000
+
+# theo dõi thưa hơn: 1 dòng mỗi 100 batch
+BATCH_LOG_EVERY=100 OMP_NUM_THREADS=4 ./build/train_cifar10 20 50000 | tee runs/train_$(date +%s).log
+
+# tắt hẳn log từng batch (chỉ còn log theo epoch)
+BATCH_LOG=0 OMP_NUM_THREADS=4 ./build/train_cifar10 20 50000
+```
+
+Lưu ý phân biệt hai con số loss:
+
+- `loss` / `avg step loss` trong log từng batch là loss **lúc train**, đo trước mỗi lần update (nên khá nhiễu, dao động mạnh giữa các sample).
+- `train loss` trong dòng `Epoch ...` là loss **forward-only sau khi epoch đã update xong** (cùng pass với accuracy/precision/recall), nên thấp hơn và ổn định hơn.
+
+Log từng batch chỉ là I/O in ra, không ảnh hưởng phép tính: với 200 sample/1 epoch loss vẫn `2.403251` (test `2.552603`) như khi tắt log.
+
+## Độ đo đánh giá (precision, recall, F1) và CSV theo epoch
+
+```text
+Epoch 1/2 - train loss: 2.403251 - train accuracy: 13.00% - train precision: 8.63% - train recall: 13.71% - train f1: 10.59% - test loss: 2.552603 - test accuracy: 12.50% - test precision: 4.49% - test recall: 11.15% - test f1: 6.40% - ...
+```
+
+Cách tính (multi-class, CIFAR-10 có 10 class):
+
+| Độ đo | Công thức | Ghi chú |
+|---|---|---|
+| accuracy | `correct / total` | đã có từ trước |
+| precision (macro) | `TP_c / (TP_c + FP_c)` rồi lấy trung bình theo class | class không được dự đoán → precision 0 |
+| recall (macro) | `TP_c / (TP_c + FN_c)` rồi lấy trung bình theo class | class không xuất hiện trong split → recall 0 |
+| F1 (macro) | `2PR / (P + R)` từ precision/recall macro | |
+
+Macro-average chạy trên các class **có mặt trong split** (có trong nhãn thật hoặc trong dự đoán). Với bài toán single-label nhiều class, micro-precision = micro-recall = accuracy, nên chỉ số macro mới cho biết thêm thông tin (model có bỏ rơi một class nào không). Vì vậy log dùng macro; accuracy vẫn được giữ riêng để so sánh trực tiếp với các lần chạy trước.
+
+Metrics được tính trong cùng evaluation pass với accuracy (sau khi epoch đã update xong), nên `train_*` là hiệu năng trên tập train tại thời điểm cuối epoch, `test_*` là trên tập test.
+
+### CSV theo epoch
+
+Mặc định ghi `runs/metrics.csv` (thư mục `runs/` được tạo nếu chưa có), mỗi epoch một dòng, `fflush` ngay sau mỗi epoch nên đọc được cả khi đang train:
+
+```csv
+epoch,epochs,threads,train_loss,train_accuracy,train_precision,train_recall,train_f1,test_loss,test_accuracy,test_precision,test_recall,test_f1,updates,failed,train_samples,test_samples,epoch_seconds,updates_per_second
+1,2,4,2.403251,13.00,8.63,13.71,10.59,2.552603,12.50,4.49,11.15,6.40,200,0,200,200,1.903840,105.05
+2,2,4,2.423958,14.50,6.59,15.47,9.24,2.493468,14.50,5.90,15.45,8.54,200,0,200,200,1.782145,112.22
+```
+
+| Biến môi trường | Mặc định | Ý nghĩa |
+|---|---|---|
+| `METRICS_CSV` | `runs/metrics.csv` | đổi đường dẫn file |
+| `METRICS_CSV=0` (hoặc `off`) | | tắt ghi CSV |
+
+```bash
+METRICS_CSV=runs/run_lr001.csv OMP_NUM_THREADS=4 ./build/train_cifar10 5 200
+```
+
+Đây chỉ là bookkeeping (đếm TP/FP/FN), không ảnh hưởng update, nên loss vẫn `2.403251` như trước khi thêm.
+
+### Dựng lại CSV từ log terminal
+
+Khi không bật `METRICS_CSV` (hoặc file CSV bị lỗi/ghi dở), có thể dựng lại bảng metric theo epoch từ chính log stdout:
+
+```bash
+make metrics-from-log                                  # log -> runs/validation_metrics.csv
+./scripts/log_to_csv.sh log runs/validation_metrics.csv # hoặc gọi trực tiếp
+./scripts/log_to_csv.sh path/to/other.log /tmp/m.csv
+```
+
+Script đọc các dòng tổng kết `Epoch N/M - ... - updates: ...`, giữ lần xuất hiện cuối cùng của mỗi epoch (log có thể chứa nhiều lần chạy hoặc lần chạy bị `^C`), bỏ qua dòng log từng batch (`Epoch N/M - batch i/N - ...`), sắp xếp theo epoch và xuất:
+
+```csv
+epoch,epochs,train_loss,train_accuracy,train_precision,train_recall,train_f1,val_loss,val_accuracy,val_precision,val_recall,val_f1,updates,failed,epoch_seconds,train_updates_per_second
+1,20,1.582894,42.55,43.31,42.55,42.93,1.596756,41.95,41.52,41.95,41.74,50000,0,478.929219,127.87
+...
+20,20,0.845671,69.44,70.66,69.44,70.05,1.290806,54.63,55.72,54.63,55.17,50000,0,494.960742,122.92
+```
+
+Repo không có validation split riêng (xem `docs/training_pipeline.md`): sau mỗi epoch chương trình đánh giá trên train và test, nên **`val_*` chính là `test_*` trong log** — đặt tên `val_*` cho đúng mục đích theo dõi validation. Sau khi ghi file, script in tóm tắt epoch tốt nhất:
+
+```text
+Da ghi runs/validation_metrics.csv (20 epoch)
+  val_accuracy tot nhat : 55.80% (epoch 13)
+  val_f1 tot nhat       : 56.03% (epoch 13)
+  val_loss nho nhat     : 1.2430 (epoch 13)
+  epoch cuoi (20)      : train_acc 69.44% | val_acc 54.63% | gap 14.81 diem | val_loss 1.2908
+```
+
+Lưu ý: `train_updates_per_second` lấy từ log, tính trên riêng vòng train; còn `updates_per_second` trong `runs/metrics.csv` (do chương trình ghi) tính trên cả epoch gồm evaluation, nên hai số khác nhau.
 
 ## Đo thời gian từng giai đoạn (profiling)
 

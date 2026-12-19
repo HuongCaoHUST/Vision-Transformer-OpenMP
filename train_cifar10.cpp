@@ -4,6 +4,9 @@
 #include <cstring>
 #include <iomanip>
 #include <iostream>
+#include <string>
+
+#include <sys/stat.h>
 
 #include <omp.h>
 
@@ -16,11 +19,27 @@
 
 using namespace std;
 
+/* Upper bound for the per-class counters; CIFAR-10 uses 10 classes. */
+static constexpr size_t kMaxClasses = 64;
+
 struct EvaluationResult {
     float total_loss = 0.0f;
     size_t successful_samples = 0;
     size_t failed_samples = 0;
     size_t correct_samples = 0;
+    size_t num_classes = 0;
+    size_t true_count[kMaxClasses] = {};
+    size_t predicted_count[kMaxClasses] = {};
+    size_t correct_count[kMaxClasses] = {};
+};
+
+/* Macro-averaged precision, recall and F1 over the classes seen in the split,
+ * plus plain accuracy.  All values are percentages in [0, 100]. */
+struct ClassificationMetrics {
+    double accuracy = 0.0;
+    double precision = 0.0;
+    double recall = 0.0;
+    double f1 = 0.0;
 };
 
 static void evaluate_dataset(
@@ -74,9 +93,10 @@ static void evaluate_dataset(
         }
 
         size_t predicted_class = 0;
+        const size_t class_count = tensor_shape(logits)[1];
         const float *logit_data = tensor_data(logits);
         for (size_t class_index = 1;
-             class_index < tensor_shape(logits)[1];
+             class_index < class_count;
              ++class_index) {
             if (logit_data[class_index] > logit_data[predicted_class]) {
                 predicted_class = class_index;
@@ -87,6 +107,15 @@ static void evaluate_dataset(
         ++result->successful_samples;
         if (predicted_class == label) {
             ++result->correct_samples;
+        }
+        if (class_count <= kMaxClasses && label < class_count
+            && predicted_class < class_count) {
+            result->num_classes = class_count;
+            ++result->true_count[label];
+            ++result->predicted_count[predicted_class];
+            if (predicted_class == label) {
+                ++result->correct_count[label];
+            }
         }
 
         tensor_free(image);
@@ -102,12 +131,165 @@ static float average_loss(const EvaluationResult &result)
         : result.total_loss / static_cast<float>(result.successful_samples);
 }
 
-static float accuracy(const EvaluationResult &result)
+static ClassificationMetrics classification_metrics(const EvaluationResult &result)
 {
-    return result.successful_samples == 0
-        ? 0.0f
-        : 100.0f * static_cast<float>(result.correct_samples)
-            / static_cast<float>(result.successful_samples);
+    ClassificationMetrics metrics;
+    double precision_sum = 0.0;
+    double recall_sum = 0.0;
+    size_t classes_used = 0;
+
+    if (result.successful_samples > 0) {
+        metrics.accuracy = 100.0 * static_cast<double>(result.correct_samples)
+            / static_cast<double>(result.successful_samples);
+    }
+
+    /*
+     * Macro average over the classes that appear in this split, either as a
+     * ground-truth label or as a prediction.  A class with no prediction (or
+     * no support) contributes 0 to that side, which is the usual convention.
+     */
+    for (size_t class_index = 0; class_index < result.num_classes; ++class_index) {
+        const size_t support = result.true_count[class_index];
+        const size_t predicted = result.predicted_count[class_index];
+
+        if (support + predicted == 0) {
+            continue;
+        }
+        if (predicted > 0) {
+            precision_sum += static_cast<double>(result.correct_count[class_index])
+                / static_cast<double>(predicted);
+        }
+        if (support > 0) {
+            recall_sum += static_cast<double>(result.correct_count[class_index])
+                / static_cast<double>(support);
+        }
+        ++classes_used;
+    }
+
+    if (classes_used > 0) {
+        metrics.precision = 100.0 * precision_sum
+            / static_cast<double>(classes_used);
+        metrics.recall = 100.0 * recall_sum
+            / static_cast<double>(classes_used);
+    }
+    if (metrics.precision + metrics.recall > 0.0) {
+        metrics.f1 = 2.0 * metrics.precision * metrics.recall
+            / (metrics.precision + metrics.recall);
+    }
+
+    return metrics;
+}
+
+/*
+ * Per-batch (per-update) logging, so a run can be followed step by step.
+ * Batch size is 1, so one line is printed per sample unless BATCH_LOG_EVERY
+ * throttles it.  BATCH_LOG=0|off disables it entirely.
+ */
+struct BatchLogConfig {
+    bool enabled = true;
+    size_t every = 1;
+};
+
+static BatchLogConfig read_batch_log_config(void)
+{
+    BatchLogConfig config;
+    const char *enable_env = getenv("BATCH_LOG");
+    const char *every_env = getenv("BATCH_LOG_EVERY");
+
+    if (enable_env != nullptr
+        && (enable_env[0] == '\0' || strcmp(enable_env, "0") == 0
+            || strcmp(enable_env, "off") == 0)) {
+        config.enabled = false;
+    }
+
+    if (every_env != nullptr) {
+        const long parsed = strtol(every_env, nullptr, 10);
+        if (parsed > 0) {
+            config.every = static_cast<size_t>(parsed);
+        }
+    }
+
+    return config;
+}
+
+static FILE *open_metrics_csv(void)
+{
+    const char *path = getenv("METRICS_CSV");
+    FILE *file;
+
+    if (path != nullptr
+        && (path[0] == '\0' || strcmp(path, "0") == 0
+            || strcmp(path, "off") == 0)) {
+        return nullptr;
+    }
+
+    if (path == nullptr) {
+        mkdir("runs", 0755);
+        path = "runs/metrics.csv";
+    }
+
+    file = fopen(path, "w");
+    if (file == nullptr) {
+        cerr << "Unable to open metrics CSV: " << path << '\n';
+        return nullptr;
+    }
+
+    cout << "Metrics CSV: " << path << '\n';
+    return file;
+}
+
+static void write_metrics_csv(
+    FILE *file,
+    size_t epoch,
+    size_t epochs,
+    int threads,
+    const ClassificationMetrics &train_metrics,
+    const ClassificationMetrics &test_metrics,
+    const EvaluationResult &train_result,
+    const EvaluationResult &test_result,
+    float train_loss,
+    float test_loss,
+    size_t updates,
+    size_t failed,
+    double epoch_seconds)
+{
+    if (file == nullptr) {
+        return;
+    }
+
+    if (ftell(file) == 0) {
+        fputs("epoch,epochs,threads,train_loss,train_accuracy,train_precision,"
+              "train_recall,train_f1,test_loss,test_accuracy,test_precision,"
+              "test_recall,test_f1,updates,failed,train_samples,"
+              "test_samples,epoch_seconds,updates_per_second\n",
+              file);
+    }
+
+    fprintf(file,
+            "%zu,%zu,%d,%.6f,%.2f,%.2f,%.2f,%.2f,%.6f,%.2f,%.2f,%.2f,%.2f,"
+            "%zu,%zu,%zu,%zu,%.6f,%.2f\n",
+            epoch,
+            epochs,
+            threads,
+            train_loss,
+            train_metrics.accuracy,
+            train_metrics.precision,
+            train_metrics.recall,
+            train_metrics.f1,
+            test_loss,
+            test_metrics.accuracy,
+            test_metrics.precision,
+            test_metrics.recall,
+            test_metrics.f1,
+            updates,
+            failed,
+            train_result.successful_samples,
+            test_result.successful_samples,
+            epoch_seconds,
+            epoch_seconds > 0.0
+                ? static_cast<double>(updates) / epoch_seconds
+                : 0.0);
+    fflush(file);
 }
 
 int main(int argc, char **argv)
@@ -189,6 +371,17 @@ int main(int argc, char **argv)
     }
 
     resource_snapshot(&run_begin);
+    FILE *metrics_csv = open_metrics_csv();
+    const BatchLogConfig batch_log = read_batch_log_config();
+
+    if (batch_log.enabled) {
+        cout << "Per-batch log: "
+             << (batch_log.every <= 1 ? "every batch"
+                                      : "every " + to_string(batch_log.every)
+                                            + " batches")
+             << " (BATCH_LOG=0 to disable)\n";
+    }
+
     profiler_reset();
     for (size_t epoch = 0; epoch < epochs; ++epoch) {
         const double epoch_start = omp_get_wtime();
@@ -202,6 +395,8 @@ int main(int argc, char **argv)
         const double loop_start = profiler_now();
         const double loop_cpu_start = profiler_cpu_now();
         train_dataset.shuffle(static_cast<uint32_t>(epoch + 1));
+        double epoch_loss_sum = 0.0;
+        const double batch_log_start = omp_get_wtime();
         for (size_t index = 0; index < train_dataset.size(); ++index) {
             Tensor *image = nullptr;
             size_t label = 0;
@@ -217,11 +412,39 @@ int main(int argc, char **argv)
                 || vision_transformer_train_step(
                        model, image, label, learning_rate, &loss) != TENSOR_OK) {
                 ++failed_updates;
+                if (batch_log.enabled) {
+                    cout << "Epoch " << (epoch + 1) << '/' << epochs
+                         << " - batch " << (index + 1) << '/'
+                         << train_dataset.size() << " - failed\n" << flush;
+                }
                 tensor_free(image);
                 continue;
             }
 
             ++successful_updates;
+            epoch_loss_sum += loss;
+            if (batch_log.enabled
+                && (successful_updates % batch_log.every == 0
+                    || index + 1 == train_dataset.size())) {
+                const double now = omp_get_wtime();
+                const double elapsed = now - batch_log_start;
+
+                cout << "Epoch " << (epoch + 1) << '/' << epochs
+                     << " - batch " << (index + 1) << '/'
+                     << train_dataset.size()
+                     << " - loss: " << fixed << setprecision(6) << loss
+                     << " - avg step loss: "
+                     << (epoch_loss_sum
+                             / static_cast<double>(successful_updates))
+                     << " - lr: " << learning_rate
+                     << " - samples/s: " << setprecision(2)
+                     << (elapsed > 0.0
+                             ? static_cast<double>(successful_updates) / elapsed
+                             : 0.0)
+                     << " - elapsed: " << elapsed << " s"
+                     << '\n' << flush;
+                cout << setprecision(6);
+            }
             tensor_free(image);
         }
         profiler_add(PROF_TRAIN_LOOP, profiler_now() - loop_start);
@@ -243,16 +466,27 @@ int main(int argc, char **argv)
         resource_snapshot(&resource_end);
 
         const double epoch_seconds = omp_get_wtime() - epoch_start;
+        const ClassificationMetrics train_metrics =
+            classification_metrics(train_result);
+        const ClassificationMetrics test_metrics =
+            classification_metrics(test_result);
+        const float train_loss = average_loss(train_result);
+        const float test_loss = average_loss(test_result);
+
         cout << "Epoch " << (epoch + 1)
              << "/" << epochs
-             << " - train loss: " << fixed << setprecision(6)
-             << average_loss(train_result)
+             << " - train loss: " << fixed << setprecision(6) << train_loss
              << " - train accuracy: " << setprecision(2)
-             << accuracy(train_result) << "%"
-             << " - test loss: " << setprecision(6)
-             << average_loss(test_result)
+             << train_metrics.accuracy << "%"
+             << " - train precision: " << train_metrics.precision << "%"
+             << " - train recall: " << train_metrics.recall << "%"
+             << " - train f1: " << train_metrics.f1 << "%"
+             << " - test loss: " << setprecision(6) << test_loss
              << " - test accuracy: " << setprecision(2)
-             << accuracy(test_result) << "%"
+             << test_metrics.accuracy << "%"
+             << " - test precision: " << test_metrics.precision << "%"
+             << " - test recall: " << test_metrics.recall << "%"
+             << " - test f1: " << test_metrics.f1 << "%"
              << " - updates: " << successful_updates
              << " - failed: " << failed_updates
              << " - train eval failed: " << train_result.failed_samples
@@ -263,6 +497,11 @@ int main(int argc, char **argv)
                      ? static_cast<double>(successful_updates) / update_seconds
                      : 0.0)
              << '\n';
+
+        write_metrics_csv(metrics_csv, epoch + 1, epochs, requested_threads,
+                          train_metrics, test_metrics, train_result,
+                          test_result, train_loss, test_loss,
+                          successful_updates, failed_updates, epoch_seconds);
 
         char report_title[64];
         snprintf(report_title, sizeof(report_title),
@@ -312,6 +551,9 @@ int main(int argc, char **argv)
     }
     if (resource_samples_csv != nullptr) {
         fclose(resource_samples_csv);
+    }
+    if (metrics_csv != nullptr) {
+        fclose(metrics_csv);
     }
 
     vision_transformer_free(model);
