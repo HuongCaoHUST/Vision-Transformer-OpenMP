@@ -83,6 +83,13 @@ make train-cifar10-gpu GPU_EPOCHS=5 GPU_SAMPLES=5000 GPU_BATCH=32
 # Kiểm tra nhanh
 make test-patches
 make test-opencl
+
+# Docker (CPU)
+docker compose build
+docker compose run --rm train-cpu ./build/train_cifar10 3 100
+
+# Docker (GPU OpenCL, cần /dev/dri)
+docker compose run --rm train-gpu ./build/train_cifar10_gpu 5 5000 32
 ```
 
 Hướng dẫn chi tiết về cài đặt, dataset, tham số dòng lệnh, biến môi trường, thanh tiến trình, log/CSV, profiling và resource monitor: [`docs/usage.md`](docs/usage.md).

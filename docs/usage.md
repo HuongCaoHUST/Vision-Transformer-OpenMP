@@ -28,6 +28,55 @@ sudo apt update
 sudo apt install build-essential pkg-config libopencv-dev
 ```
 
+## Docker
+
+Repo có sẵn `Dockerfile`, `.dockerignore` và `docker-compose.yml` (Ubuntu 24.04, build sẵn các binary trong `/workspace/build`).
+
+Build image:
+
+```bash
+docker compose build
+# hoặc
+docker build -t vision-transformer-openmp:latest .
+```
+
+Chạy trainer CPU + OpenMP (mount dataset read-only và thư mục `runs` để ghi CSV):
+
+```bash
+docker compose run --rm train-cpu ./build/train_cifar10 3 100
+```
+
+Chạy trainer GPU + OpenCL (map thiết bị `/dev/dri` từ host; image có sẵn `intel-opencl-icd`):
+
+```bash
+docker compose run --rm train-gpu ./build/train_cifar10_gpu 5 5000 32
+```
+
+Không dùng compose:
+
+```bash
+docker run --rm -it \
+  -v "$PWD/datasets:/workspace/datasets:ro" \
+  -v "$PWD/runs:/workspace/runs" \
+  -e OMP_NUM_THREADS=4 \
+  vision-transformer-openmp:latest \
+  ./build/train_cifar10 3 100
+
+# GPU OpenCL
+docker run --rm -it \
+  --device /dev/dri:/dev/dri \
+  -v "$PWD/datasets:/workspace/datasets:ro" \
+  -v "$PWD/runs:/workspace/runs" \
+  vision-transformer-openmp:latest \
+  ./build/train_cifar10_gpu 5 5000 32
+
+# Shell / inference trong container
+docker compose run --rm train-cpu bash
+docker compose run --rm train-cpu ./build/inference 0010.png build/model.vitw
+```
+
+Lưu ý: `datasets/` không được copy vào image để giữ image gọn và vì dữ liệu lớn; luôn mount `./datasets:/workspace/datasets:ro`. Nếu máy không có GPU Intel hoặc không có `/dev/dri`, chỉ chạy service `train-cpu`; các test CPU (`make test-patches`, `make test-cifar10`) chạy bình thường. Có thể đổi số thread bằng `OMP_NUM_THREADS=8 docker compose run ...`, và đổi tham số train bằng cách truyền command như các ví dụ trên.
+
 ## Dataset
 
 Loader yêu cầu ảnh `.png`, `.jpg` hoặc `.jpeg`, kích thước `32x32`, theo cấu trúc:

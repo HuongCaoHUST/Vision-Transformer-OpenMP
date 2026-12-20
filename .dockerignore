@@ -1,0 +1,15 @@
+.git
+.gitignore
+.vscode
+build
+export
+datasets
+runs
+docs
+log
+*.pt
+*.pdf
+*.mp4
+*.png
+!0010.png
+!ViT-Architecture.png

@@ -1,0 +1,24 @@
+services:
+  train-cpu:
+    build: .
+    image: vision-transformer-openmp:latest
+    working_dir: /workspace
+    volumes:
+      - ./datasets:/workspace/datasets:ro
+      - ./runs:/workspace/runs
+    environment:
+      OMP_NUM_THREADS: ${OMP_NUM_THREADS:-4}
+    command: ["./build/train_cifar10", "1", "100"]
+
+  train-gpu:
+    build: .
+    image: vision-transformer-openmp:latest
+    working_dir: /workspace
+    volumes:
+      - ./datasets:/workspace/datasets:ro
+      - ./runs:/workspace/runs
+    environment:
+      OMP_NUM_THREADS: ${OMP_NUM_THREADS:-4}
+    devices:
+      - /dev/dri:/dev/dri
+    command: ["./build/train_cifar10_gpu", "1", "100", "32"]
