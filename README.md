@@ -8,6 +8,7 @@ Triển khai Vision Transformer (ViT) bằng C/C++, OpenCV và OpenMP. Pipeline 
 - GCC/G++, GNU Make
 - OpenMP
 - OpenCV 4 và `opencv4.pc`
+- Thư viện header-only [`indicators`](https://github.com/p-ranav/indicators) để vẽ thanh tiến trình (đã có sẵn ở `include/third_party/indicators/indicators.hpp`)
 
 Cài dependency tự động trên Linux:
 
@@ -165,9 +166,38 @@ Sau mỗi epoch chương trình in:
 - số update thành công và sample lỗi;
 - thời gian epoch và tốc độ update.
 
+## Thanh tiến trình (indicators)
+
+Khi chạy trực tiếp trong terminal, cả `train_cifar10` và `train_cifar10_gpu` hiển thị **thanh tiến trình** (vẽ trên `stderr`) cho từng epoch:
+
+```text
+Epoch 1/3 [=========>                              ] 23% [00m:11s<00m:35s] loss 2.1043 | avg 2.3105 | lr 0.0010 |  128.4 samples/s
+```
+
+- Thanh tiến trình của trainer CPU có thêm loss, avg loss, lr, samples/s; sau vòng train là hai thanh `eval train` / `eval test` (loss và accuracy tạm tính).
+- Trainer GPU cũng có thanh cho vòng train và hai vòng đánh giá.
+- Thanh chỉ vẽ lại tối đa mỗi 100 ms để không làm chậm vòng train; luôn cập nhật ở bước cuối để đạt 100%.
+- `stdout` vẫn chỉ chứa log thường (dòng `Epoch ... - ...`, profiler, resource), nên có thể pipe/ghi file bình thường.
+
+| Biến môi trường | Mặc định | Ý nghĩa |
+|---|---|---|
+| `PROGRESS_BAR` | bật khi `stderr` là terminal | `0`/`off` để tắt, `1`/`on` để bật kể cả khi không phải terminal |
+
+Khi thanh tiến trình đang bật và `stdout` cũng là terminal, log từng batch của trainer CPU sẽ được ẩn để không phá thanh. Nếu `stdout` bị pipe/ghi file (ví dụ `| tee ...`) thì log từng batch vẫn được ghi đầy đủ.
+
+Bảng `Resource usage` (và các dòng `[res ...]` nếu bật sampler) cũng được ẩn mặc định khi thanh tiến trình đang bật để terminal gọn; CSV vẫn ghi bình thường nếu đặt `RESOURCE_CSV`/`RESOURCE_SAMPLE_CSV`. Bật lại bằng `RESOURCE_REPORT=1` (và `RESOURCE_SAMPLE_PRINT=1` cho sampler).
+
+```bash
+# tắt thanh tiến trình, quay lại log từng batch như cũ
+PROGRESS_BAR=0 ./build/train_cifar10 3 100
+
+# ép bật thanh tiến trình khi không chạy trong terminal
+PROGRESS_BAR=1 ./build/train_cifar10_gpu 3 100 32
+```
+
 ## Log từng batch (theo dõi từng bước)
 
-Vì batch size = 1, mỗi batch là một sample, nên mặc định chương trình in **một dòng cho mỗi batch**:
+Vì batch size = 1, mỗi batch là một sample, nên khi thanh tiến trình tắt (hoặc khi `stdout` không phải terminal) chương trình in **một dòng cho mỗi batch**:
 
 ```text
 Per-batch log: every batch (BATCH_LOG=0 to disable)
@@ -189,7 +219,7 @@ Dòng được `flush` ngay, nên xem được real-time kể cả khi pipe qua 
 
 | Biến môi trường | Mặc định | Ý nghĩa |
 |---|---|---|
-| `BATCH_LOG` | bật | `0` hoặc `off` để tắt log từng batch |
+| `BATCH_LOG` | bật | `0` hoặc `off` để tắt log từng batch (khi thanh tiến trình tắt) |
 | `BATCH_LOG_EVERY` | `1` | chỉ in mỗi N batch (ví dụ `50`); batch cuối của epoch luôn được in |
 
 ```bash
@@ -417,7 +447,8 @@ Biến môi trường:
 |---|---|---|
 | `RESOURCE_SAMPLE_MS` | không set (tắt) | chu kỳ lấy mẫu, tính bằng ms; set để bật sampler |
 | `RESOURCE_SAMPLE_CSV` | `runs/resource_samples.csv` | file CSV của chuỗi mẫu |
-| `RESOURCE_SAMPLE_PRINT` | `1` | `0` để tắt các dòng `[res ...]` trên stdout, chỉ ghi CSV |
+| `RESOURCE_SAMPLE_PRINT` | `1` (tắt khi bật progress bar) | `0` để tắt các dòng `[res ...]` trên stdout, chỉ ghi CSV; `1` để bật lại |
+| `RESOURCE_REPORT` | bật (tắt khi bật progress bar) | `0` để tắt bảng `Resource usage`, `1` để bật lại |
 | `RESOURCE_CSV` | không set | CSV tổng hợp theo epoch (mục trước) |
 
 CSV mẫu: `t_s,cpu_s,cores_busy,rss_mb,peak_rss_mb,threads,vol_ctx_sw,invol_ctx_sw,core0_pct,...,coreN_pct` — mỗi dòng là một mẫu, sẵn sàng để vẽ bằng gnuplot/pandas.

@@ -7,6 +7,7 @@
 #include <string>
 
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <omp.h>
 
@@ -15,6 +16,7 @@
 #include "profiler.h"
 #include "resource_monitor.h"
 #include "tensor.h"
+#include "training_progress.hpp"
 #include "vision_transformer.h"
 
 using namespace std;
@@ -42,10 +44,26 @@ struct ClassificationMetrics {
     double f1 = 0.0;
 };
 
+static string evaluation_postfix(const EvaluationResult &result)
+{
+    char buffer[96];
+    const float loss = result.successful_samples == 0
+        ? 0.0f
+        : result.total_loss / static_cast<float>(result.successful_samples);
+    const double accuracy = result.successful_samples == 0
+        ? 0.0
+        : 100.0 * static_cast<double>(result.correct_samples)
+            / static_cast<double>(result.successful_samples);
+
+    snprintf(buffer, sizeof(buffer), "loss %8.4f | acc %5.1f%%", loss, accuracy);
+    return string(buffer);
+}
+
 static void evaluate_dataset(
     const Cifar10Dataset &dataset,
     const VisionTransformer *model,
-    EvaluationResult *result)
+    EvaluationResult *result,
+    TrainingProgressBar *progress = nullptr)
 {
     if (result == nullptr) {
         return;
@@ -53,6 +71,10 @@ static void evaluate_dataset(
 
     *result = EvaluationResult{};
     for (size_t index = 0; index < dataset.size(); ++index) {
+        if (progress != nullptr) {
+            progress->update(index, evaluation_postfix(*result));
+        }
+
         Tensor *image = nullptr;
         Tensor *logits = nullptr;
         Tensor *gradient = nullptr;
@@ -121,6 +143,10 @@ static void evaluate_dataset(
         tensor_free(image);
         tensor_free(logits);
         tensor_free(gradient);
+    }
+
+    if (progress != nullptr) {
+        progress->update(dataset.size(), evaluation_postfix(*result));
     }
 }
 
@@ -210,6 +236,27 @@ static BatchLogConfig read_batch_log_config(void)
     }
 
     return config;
+}
+
+/*
+ * Resource reports are useful when profiling, but they clutter the terminal
+ * while the interactive progress bar is active.  Hide them by default when
+ * the progress bar is on; RESOURCE_REPORT=1/0 forces them on/off.
+ */
+static bool read_resource_report_enabled(bool progress_enabled)
+{
+    const char *env = getenv("RESOURCE_REPORT");
+    if (env != nullptr && env[0] != '\0') {
+        if (strcmp(env, "0") == 0 || strcmp(env, "off") == 0
+            || strcmp(env, "false") == 0) {
+            return false;
+        }
+        if (strcmp(env, "1") == 0 || strcmp(env, "on") == 0
+            || strcmp(env, "true") == 0) {
+            return true;
+        }
+    }
+    return !progress_enabled;
 }
 
 static FILE *open_metrics_csv(void)
@@ -335,6 +382,9 @@ int main(int argc, char **argv)
     FILE *resource_samples_csv = nullptr;
     const char *resource_csv_path = getenv("RESOURCE_CSV");
     const char *sample_ms_env = getenv("RESOURCE_SAMPLE_MS");
+    const bool progress_enabled = TrainingProgressBar::enabled_from_env();
+    const bool resource_report_enabled =
+        read_resource_report_enabled(progress_enabled);
 
     if (resource_csv_path != nullptr && resource_csv_path[0] != '\0') {
         resource_csv = fopen(resource_csv_path, "w");
@@ -346,9 +396,13 @@ int main(int argc, char **argv)
     if (sample_ms_env != nullptr && atof(sample_ms_env) > 0.0) {
         const char *sample_path = getenv("RESOURCE_SAMPLE_CSV");
         const char *print_env = getenv("RESOURCE_SAMPLE_PRINT");
-        FILE *sample_log = (print_env != nullptr && strcmp(print_env, "0") == 0)
-            ? nullptr
-            : stdout;
+        bool print_samples = !progress_enabled;
+        if (print_env != nullptr && print_env[0] != '\0') {
+            print_samples = !(strcmp(print_env, "0") == 0
+                              || strcmp(print_env, "off") == 0
+                              || strcmp(print_env, "false") == 0);
+        }
+        FILE *sample_log = print_samples ? stdout : nullptr;
         const char *default_sample_path = "runs/resource_samples.csv";
 
         if (sample_path == nullptr || sample_path[0] == '\0') {
@@ -373,8 +427,13 @@ int main(int argc, char **argv)
     resource_snapshot(&run_begin);
     FILE *metrics_csv = open_metrics_csv();
     const BatchLogConfig batch_log = read_batch_log_config();
+    const bool batch_log_active =
+        batch_log.enabled
+        && (!progress_enabled || isatty(STDOUT_FILENO) == 0);
 
-    if (batch_log.enabled) {
+    if (progress_enabled) {
+        cout << "Progress bar: enabled on stderr (PROGRESS_BAR=0 to disable)\n";
+    } else if (batch_log.enabled) {
         cout << "Per-batch log: "
              << (batch_log.every <= 1 ? "every batch"
                                       : "every " + to_string(batch_log.every)
@@ -397,6 +456,10 @@ int main(int argc, char **argv)
         train_dataset.shuffle(static_cast<uint32_t>(epoch + 1));
         double epoch_loss_sum = 0.0;
         const double batch_log_start = omp_get_wtime();
+        TrainingProgressBar train_progress(
+            progress_enabled,
+            "Epoch " + to_string(epoch + 1) + "/" + to_string(epochs) + " ",
+            train_dataset.size());
         for (size_t index = 0; index < train_dataset.size(); ++index) {
             Tensor *image = nullptr;
             size_t label = 0;
@@ -412,10 +475,12 @@ int main(int argc, char **argv)
                 || vision_transformer_train_step(
                        model, image, label, learning_rate, &loss) != TENSOR_OK) {
                 ++failed_updates;
-                if (batch_log.enabled) {
+                if (batch_log_active) {
                     cout << "Epoch " << (epoch + 1) << '/' << epochs
                          << " - batch " << (index + 1) << '/'
                          << train_dataset.size() << " - failed\n" << flush;
+                } else if (train_progress.active()) {
+                    train_progress.update(index + 1, "failed");
                 }
                 tensor_free(image);
                 continue;
@@ -423,7 +488,7 @@ int main(int argc, char **argv)
 
             ++successful_updates;
             epoch_loss_sum += loss;
-            if (batch_log.enabled
+            if (batch_log_active
                 && (successful_updates % batch_log.every == 0
                     || index + 1 == train_dataset.size())) {
                 const double now = omp_get_wtime();
@@ -444,6 +509,21 @@ int main(int argc, char **argv)
                      << " - elapsed: " << elapsed << " s"
                      << '\n' << flush;
                 cout << setprecision(6);
+            } else if (train_progress.active()) {
+                const double now = omp_get_wtime();
+                const double elapsed = now - batch_log_start;
+                char postfix[160];
+
+                snprintf(postfix, sizeof(postfix),
+                         "loss %8.4f | avg %8.4f | lr %8.4f | %8.1f samples/s",
+                         loss,
+                         epoch_loss_sum
+                             / static_cast<double>(successful_updates),
+                         learning_rate,
+                         elapsed > 0.0
+                             ? static_cast<double>(successful_updates) / elapsed
+                             : 0.0);
+                train_progress.update(index + 1, postfix);
             }
             tensor_free(image);
         }
@@ -456,10 +536,22 @@ int main(int argc, char **argv)
         EvaluationResult test_result;
         const double eval_start = profiler_now();
         const double eval_cpu_start = profiler_cpu_now();
-        evaluate_dataset(train_dataset, model, &train_result);
+        TrainingProgressBar train_eval_progress(
+            progress_enabled,
+            "Epoch " + to_string(epoch + 1) + "/" + to_string(epochs)
+                + " eval train ",
+            train_dataset.size());
+        evaluate_dataset(train_dataset, model, &train_result,
+                         &train_eval_progress);
         const double train_eval_end = profiler_now();
         profiler_add(PROF_EVAL_TRAIN, train_eval_end - eval_start);
-        evaluate_dataset(test_dataset, model, &test_result);
+        TrainingProgressBar test_eval_progress(
+            progress_enabled,
+            "Epoch " + to_string(epoch + 1) + "/" + to_string(epochs)
+                + " eval test ",
+            test_dataset.size());
+        evaluate_dataset(test_dataset, model, &test_result,
+                         &test_eval_progress);
         profiler_add(PROF_EVAL_TEST, profiler_now() - train_eval_end);
         profiler_add(PROF_EVAL_TOTAL, profiler_now() - eval_start);
         profiler_add_cpu(PROF_EVAL_TOTAL, profiler_cpu_now() - eval_cpu_start);
@@ -508,11 +600,13 @@ int main(int argc, char **argv)
                  "Epoch %zu/%zu breakdown", epoch + 1, epochs);
         profiler_report(stdout, report_title, epoch_seconds);
 
-        char resource_title[64];
-        snprintf(resource_title, sizeof(resource_title),
-                 "Resource usage: Epoch %zu/%zu", epoch + 1, epochs);
-        resource_report(stdout, resource_title, &resource_begin, &resource_end,
-                        requested_threads);
+        if (resource_report_enabled) {
+            char resource_title[64];
+            snprintf(resource_title, sizeof(resource_title),
+                     "Resource usage: Epoch %zu/%zu", epoch + 1, epochs);
+            resource_report(stdout, resource_title, &resource_begin,
+                            &resource_end, requested_threads);
+        }
         if (resource_csv != nullptr) {
             resource_write_csv(resource_csv, epoch + 1, &resource_begin,
                                &resource_end, requested_threads);
@@ -544,8 +638,10 @@ int main(int argc, char **argv)
     ResourceSnapshot run_end;
     resource_snapshot(&run_end);
     resource_sampler_stop();
-    resource_report(stdout, "Resource usage: whole run", &run_begin, &run_end,
-                    requested_threads);
+    if (resource_report_enabled) {
+        resource_report(stdout, "Resource usage: whole run", &run_begin,
+                        &run_end, requested_threads);
+    }
     if (resource_csv != nullptr) {
         fclose(resource_csv);
     }

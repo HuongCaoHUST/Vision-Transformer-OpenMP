@@ -15,6 +15,8 @@ OPENCL_LIBS := -lOpenCL
 GPU_TEST := build/test_opencl_vit
 GPU_TRAIN := build/train_cifar10_gpu
 
+INDICATORS_INCLUDE ?= include/third_party
+
 CPPFLAGS  += $(shell $(PKG_CONFIG) --cflags opencv4 2>/dev/null)
 CFLAGS    ?= -O2
 OMPFLAGS  ?= -fopenmp -pthread
@@ -114,7 +116,7 @@ test-cifar10: $(DATASET_TEST)
 
 $(TRAIN_TEST): train_cifar10.cpp $(DATASET_OBJECTS) $(TENSOR_OBJECTS)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Iinclude $^ $(LDFLAGS) $(LDLIBS) -o $@
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Iinclude -I$(INDICATORS_INCLUDE) $^ $(LDFLAGS) $(LDLIBS) -o $@
 
 train-cifar10: $(TRAIN_TEST)
 	./$(TRAIN_TEST)
@@ -139,7 +141,7 @@ test-opencl: $(GPU_TEST)
 
 $(GPU_TRAIN): train_cifar10_gpu.cpp $(DATASET_OBJECTS) $(TENSOR_OBJECTS) $(OPENCL_OBJECT)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Iinclude $^ $(LDFLAGS) $(LDLIBS) $(OPENCL_LIBS) -o $@
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Iinclude -I$(INDICATORS_INCLUDE) $^ $(LDFLAGS) $(LDLIBS) $(OPENCL_LIBS) -o $@
 
 train-cifar10-gpu: $(GPU_TRAIN)
 	./$(GPU_TRAIN) $(GPU_EPOCHS) $(GPU_SAMPLES) $(GPU_BATCH) $(GPU_WEIGHTS)

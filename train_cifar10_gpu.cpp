@@ -10,6 +10,7 @@
 #include "cifar10_dataset.hpp"
 #include "opencl_vit.h"
 #include "tensor.h"
+#include "training_progress.hpp"
 #include "vision_transformer.h"
 
 using namespace std;
@@ -92,15 +93,30 @@ static Metrics metrics(const EvalResult &r)
     return m;
 }
 
+static string eval_postfix(const EvalResult &r)
+{
+    char buffer[96];
+    const float loss = r.successful == 0 ? 0.0f : r.total_loss / (float)r.successful;
+    const double accuracy =
+        r.successful == 0 ? 0.0 : 100.0 * (double)r.correct / (double)r.successful;
+
+    snprintf(buffer, sizeof(buffer), "loss %8.4f | acc %5.1f%%", loss, accuracy);
+    return string(buffer);
+}
+
 /* Batch evaluation on the GPU (forward-only), metrics computed on the host. */
 static void evaluate_gpu(GpuVit *gpu, const Cifar10Dataset &ds, size_t batch_size,
                          vector<float> &images, vector<size_t> &labels,
-                         vector<float> &logits, EvalResult *r)
+                         vector<float> &logits, EvalResult *r,
+                         TrainingProgressBar *progress = nullptr)
 {
     *r = EvalResult{};
     size_t i = 0;
     while (i < ds.size()) {
         size_t n = min(batch_size, ds.size() - i);
+        if (progress != nullptr) {
+            progress->update(i, eval_postfix(*r));
+        }
         for (size_t b = 0; b < n; ++b) {
             Tensor *img = nullptr;
             size_t lab = 0;
@@ -114,6 +130,9 @@ static void evaluate_gpu(GpuVit *gpu, const Cifar10Dataset &ds, size_t batch_siz
         if (gpu_vit_forward(gpu, images.data(), n, logits.data()) != 0) {
             ++r->failed;
             i += n;
+            if (progress != nullptr) {
+                progress->update(i, eval_postfix(*r));
+            }
             continue;
         }
         for (size_t b = 0; b < n; ++b) {
@@ -146,6 +165,9 @@ static void evaluate_gpu(GpuVit *gpu, const Cifar10Dataset &ds, size_t batch_siz
             }
         }
         i += n;
+        if (progress != nullptr) {
+            progress->update(i, eval_postfix(*r));
+        }
     }
 }
 
@@ -214,6 +236,12 @@ int main(int argc, char **argv)
     printf("\n");
     printf("Parameters: %zu\n", gpu_vit_parameter_count(gpu));
 
+    const bool progress_enabled = TrainingProgressBar::enabled_from_env();
+    if (progress_enabled) {
+        printf("Progress bar: enabled on stderr (PROGRESS_BAR=0 to disable)\n");
+    }
+    fflush(stdout);
+
     vector<float> images(batch_size * 32 * 32 * 3);
     vector<size_t> labels(batch_size);
     vector<float> logits(batch_size * 10);
@@ -227,6 +255,10 @@ int main(int argc, char **argv)
         size_t updates = 0;
         size_t i = 0;
         const double train_t0 = omp_get_wtime();
+        TrainingProgressBar train_progress(
+            progress_enabled,
+            "Epoch " + to_string(epoch + 1) + "/" + to_string(epochs) + " ",
+            train_ds.size());
         while (i < train_ds.size()) {
             size_t n = min(batch_size, train_ds.size() - i);
             for (size_t b = 0; b < n; ++b) {
@@ -247,13 +279,37 @@ int main(int argc, char **argv)
             loss_sum += (double)loss * (double)n;
             updates += n;
             i += n;
+            if (train_progress.active()) {
+                const double elapsed = omp_get_wtime() - train_t0;
+                char postfix[160];
+
+                snprintf(postfix, sizeof(postfix),
+                         "loss %8.4f | lr %8.4f | %8.1f samples/s",
+                         updates == 0 ? 0.0f
+                                      : (float)(loss_sum / (double)updates),
+                         epoch_lr,
+                         elapsed > 0.0 ? (double)updates / elapsed : 0.0);
+                train_progress.update(i, postfix);
+            }
         }
         const double train_seconds = omp_get_wtime() - train_t0;
         const float avg_step_loss = updates == 0 ? 0.0f : (float)(loss_sum / (double)updates);
 
         EvalResult tr, te;
-        evaluate_gpu(gpu, train_ds, batch_size, images, labels, logits, &tr);
-        evaluate_gpu(gpu, test_ds, batch_size, images, labels, logits, &te);
+        TrainingProgressBar train_eval_progress(
+            progress_enabled,
+            "Epoch " + to_string(epoch + 1) + "/" + to_string(epochs)
+                + " eval train ",
+            train_ds.size());
+        evaluate_gpu(gpu, train_ds, batch_size, images, labels, logits, &tr,
+                     &train_eval_progress);
+        TrainingProgressBar test_eval_progress(
+            progress_enabled,
+            "Epoch " + to_string(epoch + 1) + "/" + to_string(epochs)
+                + " eval test ",
+            test_ds.size());
+        evaluate_gpu(gpu, test_ds, batch_size, images, labels, logits, &te,
+                     &test_eval_progress);
         const double epoch_seconds = omp_get_wtime() - t0;
         Metrics mt = metrics(tr);
         Metrics me = metrics(te);
