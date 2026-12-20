@@ -109,6 +109,26 @@ make train-cifar10-gpu GPU_EPOCHS=5 GPU_SAMPLES=5000 GPU_BATCH=32
 
 Tham số mặc định: `epochs=1`, `max_samples=100`, `batch_size=32`. `0` ở sample nghĩa là toàn bộ split.
 
+### Learning rate và lịch trình giảm lr
+
+Biến môi trường điều khiển learning rate của trainer GPU:
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `GPU_LR` | `0.001` | learning rate ban đầu |
+| `GPU_LR_DECAY` | (không giảm) | `linear` (giảm tuyến tính) hoặc `cosine` |
+| `GPU_LR_MIN` | `0.0` | lr nhỏ nhất ở epoch cuối |
+
+```bash
+# linear decay: 0.032 -> 0.001
+GPU_LR=0.032 GPU_LR_DECAY=linear GPU_LR_MIN=0.001 ./build/train_cifar10_gpu 60 0 32
+
+# cosine decay
+GPU_LR=0.032 GPU_LR_DECAY=cosine GPU_LR_MIN=0 ./build/train_cifar10_gpu 60 0 32
+```
+
+`lr` từng epoch được in trong dòng `Epoch ... - lr: ...`. Với batch lớn nên dùng `GPU_LR ≈ 0.001 × batch` (linear scaling) kèm decay để tránh dao động ở cuối.
+
 ### Điểm khác so với trainer CPU
 
 | Khía cạnh | CPU `train_cifar10` | GPU `train_cifar10_gpu` |

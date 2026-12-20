@@ -16,6 +16,29 @@ using namespace std;
 
 static constexpr size_t kMaxClasses = 64;
 
+enum class LrDecay { None, Linear, Cosine };
+
+/* Learning-rate schedule: linear or cosine decay from `base` (epoch 0) to
+ * `min_lr` (last epoch). */
+static float schedule_lr(float base, float min_lr, size_t epoch, size_t epochs,
+                         LrDecay decay)
+{
+    if (epochs <= 1) {
+        return base;
+    }
+    const double pi = 3.14159265358979323846;
+    const double t = (double)epoch / (double)(epochs - 1); /* 0 .. 1 */
+    switch (decay) {
+        case LrDecay::Linear:
+            return base + (min_lr - base) * (float)t;
+        case LrDecay::Cosine:
+            return (float)(min_lr + 0.5 * (base - min_lr) * (1.0 + cos(pi * t)));
+        case LrDecay::None:
+        default:
+            return base;
+    }
+}
+
 struct EvalResult {
     float total_loss = 0.0f;
     size_t successful = 0;
@@ -132,7 +155,27 @@ int main(int argc, char **argv)
     const size_t max_samples = argc > 2 ? strtoul(argv[2], nullptr, 10) : 100;
     const size_t batch_size = argc > 3 ? strtoul(argv[3], nullptr, 10) : 32;
     const char *weights_path = argc > 4 ? argv[4] : nullptr;
-    const float lr = 0.001f;
+    float lr = 0.001f;
+    float lr_min = 0.0f;
+    LrDecay lr_decay = LrDecay::None;
+    {
+        const char *lr_env = getenv("GPU_LR");
+        if (lr_env != nullptr && lr_env[0] != '\0') {
+            lr = strtof(lr_env, nullptr);
+        }
+        const char *decay_env = getenv("GPU_LR_DECAY");
+        if (decay_env != nullptr) {
+            if (strcmp(decay_env, "linear") == 0) {
+                lr_decay = LrDecay::Linear;
+            } else if (strcmp(decay_env, "cosine") == 0) {
+                lr_decay = LrDecay::Cosine;
+            }
+        }
+        const char *min_env = getenv("GPU_LR_MIN");
+        if (min_env != nullptr && min_env[0] != '\0') {
+            lr_min = strtof(min_env, nullptr);
+        }
+    }
 
     if (epochs == 0 || batch_size == 0) {
         fprintf(stderr, "epochs and batch_size must be > 0\n");
@@ -162,7 +205,13 @@ int main(int argc, char **argv)
     printf("Evaluation samples: %zu\n", test_ds.size());
     printf("Epochs: %zu\n", epochs);
     printf("Batch size: %zu\n", batch_size);
-    printf("Learning rate: %.4f\n", lr);
+    printf("Learning rate: %.4f", lr);
+    if (lr_decay == LrDecay::Linear) {
+        printf(" (linear decay to %.4f)", lr_min);
+    } else if (lr_decay == LrDecay::Cosine) {
+        printf(" (cosine decay to %.4f)", lr_min);
+    }
+    printf("\n");
     printf("Parameters: %zu\n", gpu_vit_parameter_count(gpu));
 
     vector<float> images(batch_size * 32 * 32 * 3);
@@ -171,6 +220,7 @@ int main(int argc, char **argv)
 
     for (size_t epoch = 0; epoch < epochs; ++epoch) {
         const double t0 = omp_get_wtime();
+        const float epoch_lr = schedule_lr(lr, lr_min, epoch, epochs, lr_decay);
         train_ds.shuffle((uint32_t)(epoch + 1));
 
         double loss_sum = 0.0;
@@ -190,7 +240,7 @@ int main(int argc, char **argv)
                 tensor_free(img);
             }
             float loss = 0.0f;
-            if (gpu_vit_train_batch(gpu, images.data(), labels.data(), n, lr, &loss) != 0) {
+            if (gpu_vit_train_batch(gpu, images.data(), labels.data(), n, epoch_lr, &loss) != 0) {
                 fprintf(stderr, "GPU training failed at epoch %zu\n", epoch + 1);
                 return EXIT_FAILURE;
             }
@@ -199,7 +249,7 @@ int main(int argc, char **argv)
             i += n;
         }
         const double train_seconds = omp_get_wtime() - train_t0;
-        const float train_loss = updates == 0 ? 0.0f : (float)(loss_sum / (double)updates);
+        const float avg_step_loss = updates == 0 ? 0.0f : (float)(loss_sum / (double)updates);
 
         EvalResult tr, te;
         evaluate_gpu(gpu, train_ds, batch_size, images, labels, logits, &tr);
@@ -212,13 +262,13 @@ int main(int argc, char **argv)
                "train precision: %.2f%% - train recall: %.2f%% - train f1: %.2f%% - "
                "test loss: %.6f - test accuracy: %.2f%% - test precision: %.2f%% - "
                "test recall: %.2f%% - test f1: %.2f%% - "
-               "updates: %zu - time: %.3f s - samples/s: %.1f\n",
-               epoch + 1, epochs, train_loss, mt.accuracy, mt.precision, mt.recall, mt.f1,
+               "updates: %zu - lr: %.5f - time: %.3f s - samples/s: %.1f\n",
+               epoch + 1, epochs, average_loss(tr), mt.accuracy, mt.precision, mt.recall, mt.f1,
                average_loss(te), me.accuracy, me.precision, me.recall, me.f1,
-               updates, epoch_seconds,
+               updates, epoch_lr, epoch_seconds,
                epoch_seconds > 0.0 ? (double)updates / epoch_seconds : 0.0);
-        printf("  train loop: %.3f s (%.1f samples/s), eval: %.3f s\n",
-               train_seconds,
+        printf("  avg step loss: %.6f | train loop: %.3f s (%.1f samples/s) | eval: %.3f s\n",
+               avg_step_loss, train_seconds,
                train_seconds > 0.0 ? (double)updates / train_seconds : 0.0,
                epoch_seconds - train_seconds);
         fflush(stdout);
