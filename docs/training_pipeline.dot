@@ -1,0 +1,82 @@
+digraph training_pipeline {
+    graph [
+        rankdir=TB,
+        splines=spline,
+        nodesep=0.45,
+        ranksep=0.42,
+        pad=0.25,
+        bgcolor="white",
+        fontname="DejaVu Sans",
+        fontsize=12,
+        label=<<B>Training pipeline - CIFAR-10 / ViT (batch size = 1)</B>>,
+        labelloc=t
+    ];
+
+    node [
+        fontname="DejaVu Sans",
+        fontsize=11,
+        shape=box,
+        style="rounded,filled",
+        color="#5B7DB1",
+        fillcolor="#EAF1FB",
+        penwidth=1.2,
+        margin="0.14,0.07"
+    ];
+    edge [
+        fontname="DejaVu Sans",
+        fontsize=9.5,
+        color="#44546A",
+        arrowsize=0.8
+    ];
+
+    start [label="Start", shape=ellipse, fillcolor="#DDEBF7", color="#2F5597"];
+    dataset [label="datasets/cifar10/\n train | test\n PNG 32x32x3", shape=cylinder, fillcolor="#FFF2CC", color="#BF9000"];
+    loader [label="Cifar10Dataset\n- gom ảnh theo tên class -> label 0..9\n- max_samples: giới hạn số ảnh\n- pixel / 255 -> [0, 1]"];
+
+    shuffle [label="shuffle(seed = epoch + 1)", fillcolor="#FCE4D6", color="#C55A11"];
+    get [label="get(index)\nimage [32,32,3] + label\n(cv::imread)"];
+    forward [label="Forward ViT\nimage -> logits [1,10]"];
+    ce [label="Cross-entropy\nloss + dL/dlogits", fillcolor="#F8CBAD", color="#C00000"];
+    backward [label="Backward + online SGD\nupdate toàn bộ tham số\n(lr = 0.001)", fillcolor="#F8CBAD", color="#C00000"];
+
+    sample_done [label="còn sample?", shape=diamond, style="filled", fillcolor="#FFF2CC", color="#BF9000", margin="0.02,0.02"];
+    eval_train [label="Evaluate train split\nforward-only: loss / accuracy", fillcolor="#E2F0D9", color="#548235"];
+    eval_test [label="Evaluate test split\nforward-only: loss / accuracy", fillcolor="#E2F0D9", color="#548235"];
+    log [label="Log epoch\nloss, accuracy, updates/s, time", fillcolor="#EDEDED", color="#7F7F7F"];
+    epoch_done [label="còn epoch?", shape=diamond, style="filled", fillcolor="#FFF2CC", color="#BF9000", margin="0.02,0.02"];
+    has_path [label="có weights_path?", shape=diamond, style="filled", fillcolor="#FFF2CC", color="#BF9000", margin="0.02,0.02"];
+    save [label="vision_transformer_save_weights()\n-> file .vitw", shape=cylinder, fillcolor="#FFF2CC", color="#BF9000"];
+    finish [label="End", shape=ellipse, fillcolor="#DDEBF7", color="#2F5597"];
+
+    start -> dataset;
+    dataset -> loader;
+    loader -> shuffle;
+    shuffle -> get;
+    get -> forward;
+    forward -> ce;
+    ce -> backward;
+    backward -> sample_done;
+
+    sample_done -> get [label="có", style=dashed, color="#C55A11", constraint=false];
+    sample_done -> eval_train [label="hết sample"];
+
+    eval_train -> eval_test;
+    eval_test -> log;
+    log -> epoch_done;
+
+    epoch_done -> shuffle [label="có: epoch + 1", style=dashed, color="#C55A11", constraint=false];
+    epoch_done -> has_path [label="hết epoch"];
+    has_path -> save [label="có"];
+    has_path -> finish [label="không"];
+    save -> finish;
+
+    note [
+        label="Ghi chú:\n• Batch size = 1: mỗi sample update ngay.\n• Evaluation không cập nhật trọng số.\n• Thời gian đọc ảnh (cv::imread) nằm trong vòng sample.",
+        shape=note,
+        style="filled",
+        fillcolor="#F2F2F2",
+        color="#A6A6A6",
+        fontsize=9.5,
+        margin="0.12,0.08"
+    ];
+}

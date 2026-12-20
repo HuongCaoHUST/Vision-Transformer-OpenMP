@@ -1,0 +1,94 @@
+digraph vit_step {
+    graph [
+        rankdir=TB,
+        splines=spline,
+        nodesep=0.5,
+        ranksep=0.32,
+        pad=0.25,
+        bgcolor="white",
+        fontname="DejaVu Sans",
+        fontsize=12,
+        label=<<B>Một bước huấn luyện: forward (xanh) và backward + SGD update (cam)</B>>,
+        labelloc=t
+    ];
+
+    node [
+        fontname="DejaVu Sans",
+        fontsize=10.5,
+        shape=box,
+        style="rounded,filled",
+        color="#2F5597",
+        fillcolor="#DDEBF7",
+        penwidth=1.2,
+        margin="0.14,0.07"
+    ];
+    edge [
+        fontname="DejaVu Sans",
+        fontsize=9,
+        arrowsize=0.8
+    ];
+
+    /* ---------------- forward column ---------------- */
+    F_image [label="image\n[32, 32, 3]\n(pixel / 255)"];
+    F_patch [label="Patch embedding\n8×8, stride 8 -> 16 patches × 64\ntham số: Wp, bp"];
+    F_cls [label="Prepend CLS token\n[CLS; patches] = 17 × 64\ntham số: cls"];
+    F_pos [label="+ Positional embedding\n17 × 64\ntham số: pos"];
+    F_block1 [label="Encoder block 1 (pre-norm)\nLN1 -> MHA (4 heads) -> + residual\nLN2 -> MLP (64->256->64, GELU) -> + residual\ntham số: LN1, Wq/Wk/Wv/Wo + bias, LN2, W1/b1/W2/b2"];
+    F_block2 [label="Encoder block 2\n(cấu trúc giống block 1, seed khác)"];
+    F_feature [label="Lấy CLS token\nfeature [1, 64]"];
+    F_classifier [label="Linear classifier\n64 -> 10\ntham số: Wc, bc"];
+    F_logits [label="logits [1, 10]"];
+    F_ce [label="Cross-entropy với label\nloss + dL/dlogits", fillcolor="#F8CBAD", color="#C00000"];
+
+    /* ---------------- backward column ---------------- */
+    B_patch [label="Backward patch embedding\nWp -= lr · dL/dWp\nbp -= lr · dL/dbp", fillcolor="#FCE4D6", color="#C55A11"];
+    B_cls [label="Backward CLS token\ncls -= lr · dL/dcls", fillcolor="#FCE4D6", color="#C55A11"];
+    B_pos [label="Backward positional embedding\npos -= lr · dL/dpos", fillcolor="#FCE4D6", color="#C55A11"];
+    B_block1 [label="Block 1 backward + update\n(recompute forward)\nMLP, LN2, MHA, LN1\nresidual: dL/dh = g + dL/dh_MLP", fillcolor="#FCE4D6", color="#C55A11"];
+    B_block2 [label="Block 2 backward + update\n(recompute forward)\nMLP, LN2, MHA, LN1\nresidual: dL/dh = g + dL/dh_MLP", fillcolor="#FCE4D6", color="#C55A11"];
+    B_feature [label="Tính dL/dCLS\n(Wc cũ)\ndL/dx = Wc_old^T · dL/dlogits", fillcolor="#FFF2CC", color="#BF9000"];
+    B_classifier [label="Update classifier\nWc -= lr · dL/dWc\nbc -= lr · dL/dbc", fillcolor="#FCE4D6", color="#C55A11"];
+
+    /* ---------------- ranks: forward | backward ---------------- */
+    { rank=same; F_image; }
+    { rank=same; F_patch; B_patch; }
+    { rank=same; F_cls; B_cls; }
+    { rank=same; F_pos; B_pos; }
+    { rank=same; F_block1; B_block1; }
+    { rank=same; F_block2; B_block2; }
+    { rank=same; F_feature; B_feature; }
+    { rank=same; F_classifier; B_classifier; }
+    { rank=same; F_logits; }
+    { rank=same; F_ce; }
+
+    /* ---------------- forward edges ---------------- */
+    F_image -> F_patch;
+    F_patch -> F_cls;
+    F_cls -> F_pos;
+    F_pos -> F_block1;
+    F_block1 -> F_block2;
+    F_block2 -> F_feature;
+    F_feature -> F_classifier;
+    F_classifier -> F_logits;
+    F_logits -> F_ce;
+
+    /* ---------------- backward edges (bottom -> top) ---------------- */
+    F_ce -> B_feature [style=dashed, color="#C00000", penwidth=1.6, label="  dL/dCLS\n  (Wc cũ)"];
+    F_ce -> B_classifier [style=dashed, color="#C00000", penwidth=1.6, label="  dL/dlogits"];
+    B_feature -> B_block2 [style=dashed, color="#C00000", penwidth=1.6];
+    B_block2 -> B_block1 [style=dashed, color="#C00000", penwidth=1.6];
+    B_block1 -> B_pos [style=dashed, color="#C00000", penwidth=1.6];
+    B_pos -> B_cls [style=dashed, color="#C00000", penwidth=1.6];
+    B_cls -> B_patch [style=dashed, color="#C00000", penwidth=1.6];
+
+    note [
+        label="Chiều backward đi từ dưới lên.\nMỗi layer cập nhật tham số ngay sau khi tính gradient (online SGD, batch = 1).\nBlock backward có thể recompute forward để lấy activation.",
+        shape=note,
+        style="filled",
+        fillcolor="#F2F2F2",
+        color="#A6A6A6",
+        fontsize=9.5,
+        margin="0.12,0.08"
+    ];
+    { rank=sink; note; }
+}
