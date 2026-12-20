@@ -1,18 +1,10 @@
 # Vision Transformer OpenMP
 
 <p align="center">
-  <img src="docs/assets/icons/c.svg" alt="C" height="44">
-  &nbsp;&nbsp;&nbsp;
-  <img src="docs/assets/icons/openmp.svg" alt="OpenMP" height="28">
-  &nbsp;&nbsp;&nbsp;
-  <img src="docs/assets/icons/opencl.svg" alt="OpenCL" height="44">
-  &nbsp;&nbsp;&nbsp;
-  <img src="docs/assets/icons/cuda.svg" alt="CUDA" height="44">
-  &nbsp;&nbsp;&nbsp;
-  <img src="docs/assets/icons/opencv.svg" alt="OpenCV" height="44">
-</p>
-<p align="center">
-  <b>C</b> &nbsp;·&nbsp; <b>OpenMP</b> &nbsp;·&nbsp; <b>OpenCL</b> &nbsp;·&nbsp; <b>CUDA</b> &nbsp;·&nbsp; <b>OpenCV</b>
+  <img src="https://img.shields.io/badge/C-00599C?style=for-the-badge&logo=c&logoColor=white" alt="C">
+  <img src="https://img.shields.io/badge/OpenMP-4B0082?style=for-the-badge&logoColor=white" alt="OpenMP">
+  <img src="https://img.shields.io/badge/OpenCL-ED1C24?style=for-the-badge&logoColor=white" alt="OpenCL">
+  <img src="https://img.shields.io/badge/CUDA-76B900?style=for-the-badge&logo=nvidia&logoColor=white" alt="CUDA">
 </p>
 
 Triển khai Vision Transformer (ViT) bằng C/C++, OpenCV, OpenMP, OpenCL và CUDA (tuỳ chọn) cho bài toán phân loại ảnh CIFAR-10. Repo gồm trainer CPU + OpenMP (online SGD, batch size = 1) và trainer GPU (minibatch SGD) cho cả OpenCL lẫn CUDA.
