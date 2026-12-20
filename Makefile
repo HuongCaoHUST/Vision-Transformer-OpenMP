@@ -14,6 +14,14 @@ OPENCL_OBJECT := build/opencl_vit.o
 OPENCL_LIBS := -lOpenCL
 GPU_TEST := build/test_opencl_vit
 GPU_TRAIN := build/train_cifar10_gpu
+NVCC ?= nvcc
+CUDA_HOME ?= /usr/local/cuda
+CUDA_ARCH ?= native
+NVCCFLAGS ?= -O2 -std=c++17 -arch=$(CUDA_ARCH)
+CUDA_OBJECT := build/cuda_vit.o
+CUDA_LIBS ?= -L$(CUDA_HOME)/lib64 -lcudart -Wl,-rpath,$(CUDA_HOME)/lib64
+CUDA_TEST := build/test_cuda_vit
+CUDA_TRAIN := build/train_cifar10_cuda
 
 INDICATORS_INCLUDE ?= include/third_party
 
@@ -23,7 +31,7 @@ OMPFLAGS  ?= -fopenmp -pthread
 CXXFLAGS  += -std=c++17 -O2 -Wall -Wextra $(OMPFLAGS)
 LDLIBS    += $(shell $(PKG_CONFIG) --libs opencv4 2>/dev/null)
 
-.PHONY: all run test-patches test-cifar10 train-cifar10 inference test-opencl train-cifar10-gpu metrics-from-log clean help
+.PHONY: all run test-patches test-cifar10 train-cifar10 inference test-opencl train-cifar10-gpu test-cuda train-cifar10-cuda metrics-from-log clean help
 
 VALIDATION_CSV ?= runs/validation_metrics.csv
 LOG_FILE       ?= log
@@ -146,6 +154,46 @@ $(GPU_TRAIN): train_cifar10_gpu.cpp $(DATASET_OBJECTS) $(TENSOR_OBJECTS) $(OPENC
 train-cifar10-gpu: $(GPU_TRAIN)
 	./$(GPU_TRAIN) $(GPU_EPOCHS) $(GPU_SAMPLES) $(GPU_BATCH) $(GPU_WEIGHTS)
 
+$(CUDA_OBJECT): src/cuda_vit.cu include/cuda_vit.h include/vision_transformer.h include/tensor.h include/patch_embedding.h include/cls_token.h include/position_embedding.h include/transformer_encoder.h include/multi_head_attention.h include/mlp.h include/layer_norm.h
+	@mkdir -p $(dir $@)
+	@if ! command -v $(NVCC) >/dev/null 2>&1; then \
+		echo "Error: CUDA toolkit (nvcc) not found. Install CUDA Toolkit or set NVCC=..." >&2; \
+		exit 1; \
+	fi
+	$(NVCC) $(NVCCFLAGS) -Iinclude -c $< -o $@
+
+build/train_cifar10_cuda.o: train_cifar10_cuda.cpp include/cuda_vit.h include/training_progress.hpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Iinclude -I$(INDICATORS_INCLUDE) -c $< -o $@
+
+build/test_cuda_vit.o: test_cuda_vit.cpp include/cuda_vit.h
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Iinclude -c $< -o $@
+
+$(CUDA_TRAIN): build/train_cifar10_cuda.o $(DATASET_OBJECTS) $(TENSOR_OBJECTS) $(CUDA_OBJECT)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) $(CUDA_LIBS) -o $@
+
+$(CUDA_TEST): build/test_cuda_vit.o $(DATASET_OBJECTS) $(TENSOR_OBJECTS) $(CUDA_OBJECT)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) $(CUDA_LIBS) -o $@
+
+test-cuda:
+	@if ! command -v $(NVCC) >/dev/null 2>&1; then \
+		echo "CUDA toolkit (nvcc) not found. Use 'make test-opencl' or 'make test-patches' instead."; \
+		exit 1; \
+	fi
+	@$(MAKE) $(CUDA_TEST)
+	./$(CUDA_TEST)
+
+train-cifar10-cuda:
+	@if ! command -v $(NVCC) >/dev/null 2>&1; then \
+		echo "CUDA toolkit (nvcc) not found. Use 'make train-cifar10' (CPU) or 'make train-cifar10-gpu' (OpenCL) instead."; \
+		exit 1; \
+	fi
+	@$(MAKE) $(CUDA_TRAIN)
+	./$(CUDA_TRAIN) $(GPU_EPOCHS) $(GPU_SAMPLES) $(GPU_BATCH) $(GPU_WEIGHTS)
+
 clean:
 	rm -rf build
 
@@ -156,5 +204,7 @@ help:
 	@echo "  make train-cifar10  - Train on CIFAR-10 (CPU + OpenMP)"
 	@echo "  make train-cifar10-gpu - Train on CIFAR-10 (GPU + OpenCL)"
 	@echo "  make test-opencl   - Correctness test for the OpenCL backend"
+	@echo "  make train-cifar10-cuda - Train on CIFAR-10 (GPU + CUDA, requires nvcc)"
+	@echo "  make test-cuda     - Correctness test for the CUDA backend (requires nvcc)"
 	@echo "  make metrics-from-log - Parse 'log' into runs/validation_metrics.csv"
 	@echo "  make clean  - Remove build files"

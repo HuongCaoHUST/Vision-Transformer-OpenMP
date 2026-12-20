@@ -1,12 +1,21 @@
 # Vision Transformer OpenMP
 
 <p align="center">
-  <img src="https://img.shields.io/badge/C-00599C?style=for-the-badge&logo=c&logoColor=white" alt="C">
-  <img src="https://img.shields.io/badge/OpenMP-4B0082?style=for-the-badge&logoColor=white" alt="OpenMP">
-  <img src="https://img.shields.io/badge/OpenCL-ED1C24?style=for-the-badge&logoColor=white" alt="OpenCL">
+  <img src="docs/assets/icons/c.svg" alt="C" height="44">
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/assets/icons/openmp.svg" alt="OpenMP" height="28">
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/assets/icons/opencl.svg" alt="OpenCL" height="44">
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/assets/icons/cuda.svg" alt="CUDA" height="44">
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/assets/icons/opencv.svg" alt="OpenCV" height="44">
+</p>
+<p align="center">
+  <b>C</b> &nbsp;·&nbsp; <b>OpenMP</b> &nbsp;·&nbsp; <b>OpenCL</b> &nbsp;·&nbsp; <b>CUDA</b> &nbsp;·&nbsp; <b>OpenCV</b>
 </p>
 
-Triển khai Vision Transformer (ViT) bằng C/C++, OpenCV, OpenMP và OpenCL cho bài toán phân loại ảnh CIFAR-10. Repo gồm trainer CPU + OpenMP (online SGD, batch size = 1) và trainer GPU + OpenCL (minibatch SGD).
+Triển khai Vision Transformer (ViT) bằng C/C++, OpenCV, OpenMP, OpenCL và CUDA (tuỳ chọn) cho bài toán phân loại ảnh CIFAR-10. Repo gồm trainer CPU + OpenMP (online SGD, batch size = 1) và trainer GPU (minibatch SGD) cho cả OpenCL lẫn CUDA.
 
 ## Kiến trúc
 
@@ -48,6 +57,12 @@ Thông tin chi tiết về pipeline forward/backward và sơ đồ huấn luyệ
 - Trainer GPU dùng minibatch SGD (mặc định batch size = 32), khác với online SGD của trainer CPU.
 - Logits GPU khớp CPU ở cùng điểm khởi tạo với sai khác ~1e-6; gradient được kiểm chứng bằng sai phân hữu hạn với sai số tương đối ~1e-4.
 
+### GPU + CUDA (tuỳ chọn)
+
+- Backend CUDA (`src/cuda_vit.cu`) mô phỏng cùng pipeline forward/backward/minibatch SGD như backend OpenCL, dùng khi máy có NVIDIA GPU và CUDA Toolkit (`nvcc`).
+- Target CUDA được build riêng, không nằm trong `make` mặc định. Trên máy không có CUDA, `make train-cifar10-cuda` chỉ in thông báo thiếu `nvcc`; build CPU/OpenCL không bị ảnh hưởng.
+- Có test `make test-cuda` để so khớp logits CPU/CUDA và gradient-check bằng sai phân hữu hạn (chạy trên máy có CUDA).
+
 ## Hiệu năng đạt được
 
 Số liệu tham khảo trên i5-11320H / Intel Iris Xe, 5000 sample:
@@ -76,6 +91,9 @@ OMP_NUM_THREADS=4 ./build/train_cifar10 10 0 build/model.vitw
 
 # Train GPU + OpenCL (minibatch SGD)
 make train-cifar10-gpu GPU_EPOCHS=5 GPU_SAMPLES=5000 GPU_BATCH=32
+
+# Train GPU + CUDA (cần nvcc + NVIDIA GPU)
+make train-cifar10-cuda GPU_EPOCHS=5 GPU_SAMPLES=5000 GPU_BATCH=32
 
 # Inference trên một ảnh 32x32
 ./build/inference 0010.png build/model.vitw

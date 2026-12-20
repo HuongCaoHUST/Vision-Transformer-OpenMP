@@ -11,15 +11,31 @@ fail() {
     exit 1
 }
 
-if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-    cat <<'USAGE'
-Usage: ./install_dependencies.sh
+WITH_CUDA=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            cat <<'USAGE'
+Usage: ./install_dependencies.sh [--with-cuda]
 
-Installs the compiler, Make, pkg-config, and OpenCV development packages
-required to build this project on Linux.
+Installs the compiler, Make, pkg-config, OpenCV and OpenCL development
+packages required to build this project on Linux.
+
+Options:
+  --with-cuda   Also try to install the CUDA Toolkit (nvcc) for the optional
+                CUDA trainer. On Debian/Ubuntu this installs nvidia-cuda-toolkit.
 USAGE
-    exit 0
-fi
+            exit 0
+            ;;
+        --with-cuda)
+            WITH_CUDA=1
+            ;;
+        *)
+            fail "Unknown option: $1 (try --help)"
+            ;;
+    esac
+    shift
+done
 
 if [[ "$(uname -s)" != "Linux" ]]; then
     fail "This script currently supports Linux only."
@@ -35,14 +51,20 @@ fi
 
 if command -v apt-get >/dev/null 2>&1; then
     log "Detected Debian/Ubuntu package manager."
-    "${SUDO[@]}" apt-get update
-    "${SUDO[@]}" apt-get install -y \
-        build-essential \
-        gcc \
-        g++ \
-        make \
-        pkg-config \
+    PACKAGES=(
+        build-essential
+        gcc
+        g++
+        make
+        pkg-config
         libopencv-dev
+        ocl-icd-opencl-dev
+    )
+    if [[ "${WITH_CUDA}" -eq 1 ]]; then
+        PACKAGES+=(nvidia-cuda-toolkit)
+    fi
+    "${SUDO[@]}" apt-get update
+    "${SUDO[@]}" apt-get install -y "${PACKAGES[@]}"
 elif command -v dnf >/dev/null 2>&1; then
     log "Detected Fedora/RHEL package manager."
     "${SUDO[@]}" dnf install -y \
@@ -50,13 +72,26 @@ elif command -v dnf >/dev/null 2>&1; then
         gcc-c++ \
         make \
         pkgconf-pkg-config \
-        opencv-devel
+        opencv-devel \
+        ocl-icd-devel \
+        opencl-headers
+    if [[ "${WITH_CUDA}" -eq 1 ]]; then
+        "${SUDO[@]}" dnf install -y cuda-toolkit \
+            || fail "Could not install cuda-toolkit from configured repositories. Install the NVIDIA CUDA Toolkit manually."
+    fi
 elif command -v pacman >/dev/null 2>&1; then
     log "Detected Arch Linux package manager."
-    "${SUDO[@]}" pacman -Sy --needed --noconfirm \
-        base-devel \
-        pkgconf \
+    PACKAGES=(
+        base-devel
+        pkgconf
         opencv
+        ocl-icd
+        opencl-headers
+    )
+    if [[ "${WITH_CUDA}" -eq 1 ]]; then
+        PACKAGES+=(cuda)
+    fi
+    "${SUDO[@]}" pacman -Sy --needed --noconfirm "${PACKAGES[@]}"
 else
     fail "Unsupported distribution: apt-get, dnf, or pacman was not found."
 fi
@@ -70,7 +105,23 @@ if ! pkg-config --exists opencv4; then
     fail "OpenCV 4 development files were not found by pkg-config."
 fi
 
+if ! printf '#include <CL/cl.h>\nint main(void) { return 0; }\n' \
+        | gcc -x c - -lOpenCL -o /dev/null >/dev/null 2>&1; then
+    fail "OpenCL development files (CL/cl.h and libOpenCL) were not found."
+fi
+
 log "gcc: $(gcc --version | head -n 1)"
 log "g++: $(g++ --version | head -n 1)"
 log "OpenCV: $(pkg-config --modversion opencv4)"
+log "OpenCL: headers + libOpenCL available"
+
+if command -v nvcc >/dev/null 2>&1; then
+    log "CUDA: $(nvcc --version | tail -n 1)"
+elif [[ "${WITH_CUDA}" -eq 1 ]]; then
+    fail "CUDA toolkit was requested but nvcc was not found after installation."
+else
+    log "CUDA: nvcc not found (optional; required only for 'make train-cifar10-cuda'; rerun with --with-cuda to install)"
+fi
+
 log "Dependencies are ready. You can now run: make"
+log "CPU + OpenMP: make train-cifar10 | OpenCL: make train-cifar10-gpu | CUDA: make train-cifar10-cuda"

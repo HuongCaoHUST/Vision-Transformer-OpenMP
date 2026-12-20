@@ -6,13 +6,17 @@
 - GCC/G++, GNU Make
 - OpenMP
 - OpenCV 4 và `opencv4.pc`
+- OpenCL development files (`CL/cl.h` + `libOpenCL`) cho trainer GPU + OpenCL
+- CUDA Toolkit (`nvcc`) cho trainer GPU + CUDA (tuỳ chọn)
 - Thư viện header-only [`indicators`](https://github.com/p-ranav/indicators) để vẽ thanh tiến trình (đã có sẵn ở `include/third_party/indicators/indicators.hpp`)
 
-Cài dependency tự động trên Linux:
+Cài dependency tự động trên Linux (OpenCV + OpenCL; thêm `--with-cuda` nếu muốn cài CUDA Toolkit):
 
 ```bash
 chmod +x install_dependencies.sh
 ./install_dependencies.sh
+# hoặc cài kèm CUDA (Debian/Ubuntu: nvidia-cuda-toolkit, Arch: cuda)
+./install_dependencies.sh --with-cuda
 ```
 
 Script tự nhận diện Debian/Ubuntu, Fedora/RHEL hoặc Arch Linux. Sau khi cài xong:
@@ -212,6 +216,49 @@ Sau mỗi epoch chương trình in:
 - test loss/accuracy/precision/recall/F1;
 - số update thành công và sample lỗi;
 - thời gian epoch và tốc độ update.
+
+## Huấn luyện trên GPU (CUDA / NVIDIA)
+
+Ngoài backend OpenCL còn có backend **CUDA** (`include/cuda_vit.h`, `src/cuda_vit.cu`, `train_cifar10_cuda.cpp`, `test_cuda_vit.cpp`) với cùng API/kiến trúc minibatch SGD. Target CUDA chỉ được build khi gọi riêng, nên `make` và `make train-cifar10` vẫn dùng được trên máy không có CUDA.
+
+Yêu cầu để chạy CUDA:
+
+- NVIDIA GPU + driver CUDA
+- CUDA Toolkit có `nvcc` (mặc định tìm trong `PATH`, `CUDA_HOME=/usr/local/cuda`)
+
+Train:
+
+```bash
+# tương đương trainer OpenCL: [epochs] [max_samples] [batch_size] [weights_output]
+make train-cifar10-cuda GPU_EPOCHS=5 GPU_SAMPLES=5000 GPU_BATCH=32
+# hoặc build rồi chạy trực tiếp
+make build/train_cifar10_cuda
+./build/train_cifar10_cuda 5 5000 32 build/model.vitw
+```
+
+Biến môi trường learning-rate: dùng `CUDA_LR`, `CUDA_LR_DECAY`, `CUDA_LR_MIN`; nếu không set sẽ fallback sang `GPU_LR`, `GPU_LR_DECAY`, `GPU_LR_MIN` như trainer OpenCL:
+
+```bash
+CUDA_LR=0.032 CUDA_LR_DECAY=cosine CUDA_LR_MIN=0 ./build/train_cifar10_cuda 60 0 32
+```
+
+Kiểm chứng đúng trên máy có CUDA:
+
+```bash
+make test-cuda
+```
+
+Test so khớp logits CPU và CUDA ở cùng điểm khởi tạo, gradient-check bằng sai phân hữu hạn rồi chạy vài bước train thử.
+
+Tùy chọn build:
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `NVCC` | `nvcc` | đường dẫn tới trình biên dịch CUDA |
+| `CUDA_HOME` | `/usr/local/cuda` | thư mục CUDA Toolkit (dùng cho `-lcudart`) |
+| `CUDA_ARCH` | `native` | kiến trúc GPU; có thể set `sm_75`, `sm_86`, ... nếu muốn build cho máy khác |
+
+Nếu máy không có `nvcc`, các lệnh `make train-cifar10-cuda` / `make test-cuda` sẽ in thông báo thiếu CUDA Toolkit và dừng; dùng `make train-cifar10` (CPU + OpenMP) hoặc `make train-cifar10-gpu` (OpenCL) thay thế.
 
 ## Thanh tiến trình (indicators)
 
