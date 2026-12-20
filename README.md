@@ -1,6 +1,18 @@
 # Vision Transformer OpenMP
 
+<p align="center">
+  <img src="https://img.shields.io/badge/C-00599C?style=for-the-badge&logo=c&logoColor=white" alt="C">
+  <img src="https://img.shields.io/badge/OpenMP-4B0082?style=for-the-badge&logoColor=white" alt="OpenMP">
+  <img src="https://img.shields.io/badge/OpenCL-ED1C24?style=for-the-badge&logoColor=white" alt="OpenCL">
+</p>
+
 Triển khai Vision Transformer (ViT) bằng C/C++, OpenCV và OpenMP. Pipeline đọc CIFAR-10 dạng thư mục, huấn luyện toàn bộ ViT với batch size = 1 và đánh giá trên train/test sau mỗi epoch.
+
+<p align="center">
+  <img src="ViT-Architecture.png" alt="Kiến trúc Vision Transformer (ViT)" width="850">
+  <br>
+  <em>Kiến trúc Vision Transformer (ViT) và Transformer Encoder</em>
+</p>
 
 ## Yêu cầu
 
