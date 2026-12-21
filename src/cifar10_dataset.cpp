@@ -17,7 +17,8 @@ Cifar10Dataset::Cifar10Dataset(
     std::size_t max_samples)
     : class_names_{
           "airplane", "automobile", "bird", "cat", "deer",
-          "dog", "frog", "horse", "ship", "truck"}
+          "dog", "frog", "horse", "ship", "truck"},
+      augment_rng_{0xC1FA10u}
 {
     const fs::path split_path = fs::path(root) / split;
 
@@ -70,7 +71,8 @@ void Cifar10Dataset::shuffle(std::uint32_t seed)
 bool Cifar10Dataset::get(
     std::size_t index,
     Tensor **image,
-    std::size_t *label) const
+    std::size_t *label,
+    bool augment) const
 {
     cv::Mat loaded;
     std::size_t shape[3];
@@ -84,6 +86,24 @@ bool Cifar10Dataset::get(
     loaded = cv::imread(samples_[index].path, cv::IMREAD_COLOR);
     if (loaded.empty() || loaded.rows != 32 || loaded.cols != 32 || loaded.channels() != 3) {
         return false;
+    }
+
+    if (augment) {
+        /* CIFAR-10 training augmentation: random crop (reflect-pad 4 then crop
+         * 32x32) followed by a random horizontal flip. */
+        std::uniform_int_distribution<int> crop_dist(0, 8);
+        std::uniform_int_distribution<int> flip_dist(0, 1);
+        cv::Mat padded;
+
+        cv::copyMakeBorder(loaded, padded, 4, 4, 4, 4, cv::BORDER_REFLECT_101);
+        const int top = crop_dist(augment_rng_);
+        const int left = crop_dist(augment_rng_);
+        cv::Mat cropped = padded(cv::Rect(left, top, 32, 32));
+        if (flip_dist(augment_rng_) == 1) {
+            cv::flip(cropped, loaded, 1);
+        } else {
+            cropped.copyTo(loaded);
+        }
     }
 
     shape[0] = 32;

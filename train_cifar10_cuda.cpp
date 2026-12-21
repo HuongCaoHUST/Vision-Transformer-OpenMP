@@ -208,6 +208,11 @@ int main(int argc, char **argv)
         }
     }
 
+    const char *augment_env = getenv("DATA_AUGMENT");
+    const bool data_augment = augment_env != nullptr
+        && (strcmp(augment_env, "1") == 0 || strcmp(augment_env, "on") == 0
+            || strcmp(augment_env, "true") == 0);
+
     if (epochs == 0 || batch_size == 0) {
         fprintf(stderr, "epochs and batch_size must be > 0\n");
         return EXIT_FAILURE;
@@ -273,7 +278,7 @@ int main(int argc, char **argv)
             for (size_t b = 0; b < n; ++b) {
                 Tensor *img = nullptr;
                 size_t lab = 0;
-                if (!train_ds.get(i + b, &img, &lab)) {
+                if (!train_ds.get(i + b, &img, &lab, data_augment)) {
                     continue;
                 }
                 memcpy(&images[b * 32 * 32 * 3], tensor_data(img), sizeof(float) * 32 * 32 * 3);

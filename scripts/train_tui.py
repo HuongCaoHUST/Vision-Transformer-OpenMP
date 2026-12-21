@@ -363,6 +363,7 @@ class ConfigPanel:
         self.lr_min = None
         self.threads = None
         self.weights = None
+        self.augment = None
 
     def create(self):
         form = self.form
@@ -428,10 +429,23 @@ class ConfigPanel:
             weights_row = base + 4
             hint_row = base + 6
 
-        self.weights = field(weights_row, 0, "Weights", "", width=inner_w)
+        if narrow:
+            self.weights = field(weights_row, 0, "Weights", "", width=col_w)
+            self.augment = form.add(
+                npyscreen.Checkbox, name="Augment", value=True,
+                rely=weights_row, relx=col_x[1],
+                max_width=min(col_w,
+                              form.widget_useable_space(weights_row, col_x[1])[1]))
+        else:
+            self.weights = field(weights_row, 0, "Weights", "", width=inner_w)
+            self.augment = form.add(
+                npyscreen.Checkbox, name="Augment", value=True,
+                rely=weights_row + 1, relx=inner_x,
+                max_width=min(inner_w,
+                              form.widget_useable_space(weights_row + 1, inner_x)[1]))
 
-        hint = ("Samples=0: all | LR*: GPU/CUDA" if narrow else
-                "Samples=0: all | LR/LR decay/LR min/Batch: GPU/CUDA")
+        hint = ("Samples=0: all | LR*: GPU/CUDA | Augment: crop+flip" if narrow else
+                "Samples=0: all | LR/LR decay/LR min/Batch: GPU/CUDA | Augment: random crop + flip")
         form.add(
             npyscreen.FixedText,
             value="  " + hint,
@@ -452,6 +466,7 @@ class ConfigPanel:
             if self.decay.value in (1, 2) else None,
             "lr_min": _to_float(self.lr_min.value, 0.0),
             "threads": _to_int(self.threads.value, 8),
+            "augment": bool(self.augment.value),
         }
 
 
@@ -561,6 +576,9 @@ class TrainPanel:
             vendor = choose_opencl_device()
             if vendor:
                 env["OPENCL_DEVICE_VENDOR"] = vendor
+
+        # Data augmentation toggle (applies to all backends).
+        env["DATA_AUGMENT"] = "1" if p["augment"] else "0"
 
         with self.lock:
             self.rows = []
@@ -834,6 +852,7 @@ class TrainerForm(npyscreen.FormBaseNew):
             "lr_min": cp.lr_min.value,
             "threads": cp.threads.value,
             "weights": cp.weights.value,
+            "augment": cp.augment.value,
             "status": tp.status.value,
             "slider": tp.progress_slider.value,
             "table_values": list(tp.table.values),
@@ -850,6 +869,7 @@ class TrainerForm(npyscreen.FormBaseNew):
         cp.lr_min.value = state["lr_min"]
         cp.threads.value = state["threads"]
         cp.weights.value = state["weights"]
+        cp.augment.value = state["augment"]
 
         tp = self.train_panel
         tp.status.value = state["status"]

@@ -345,6 +345,10 @@ int main(int argc, char **argv)
     const size_t max_samples = argc > 2 ? strtoul(argv[2], nullptr, 10) : 100;
     const char *weights_path = argc > 3 ? argv[3] : nullptr;
     const float learning_rate = 0.001f;
+    const char *augment_env = getenv("DATA_AUGMENT");
+    const bool data_augment = augment_env != nullptr
+        && (strcmp(augment_env, "1") == 0 || strcmp(augment_env, "on") == 0
+            || strcmp(augment_env, "true") == 0);
     Cifar10Dataset train_dataset("datasets/cifar10", "train", max_samples);
     Cifar10Dataset test_dataset("datasets/cifar10", "test", max_samples);
     VisionTransformer *model;
@@ -467,7 +471,7 @@ int main(int argc, char **argv)
 
             const double load_start = profiler_now();
             const double load_cpu_start = profiler_cpu_now();
-            const bool loaded = train_dataset.get(index, &image, &label);
+            const bool loaded = train_dataset.get(index, &image, &label, data_augment);
             profiler_add(PROF_DATA_LOAD, profiler_now() - load_start);
             profiler_add_cpu(PROF_DATA_LOAD, profiler_cpu_now() - load_cpu_start);
 

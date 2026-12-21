@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -19,8 +20,11 @@ public:
     const std::string &class_name(std::size_t label) const;
     void shuffle(std::uint32_t seed);
 
-    /* Load one normalized image tensor with shape [32, 32, 3]. */
-    bool get(std::size_t index, Tensor **image, std::size_t *label) const;
+    /* Load one normalized image tensor with shape [32, 32, 3].  When `augment`
+     * is true, apply CIFAR-10 training augmentation (random crop + horizontal
+     * flip). */
+    bool get(std::size_t index, Tensor **image, std::size_t *label,
+             bool augment = false) const;
 
 private:
     struct Sample {
@@ -30,6 +34,7 @@ private:
 
     std::vector<Sample> samples_;
     std::vector<std::string> class_names_;
+    mutable std::mt19937 augment_rng_;
 };
 
 #endif /* CIFAR10_DATASET_HPP */
