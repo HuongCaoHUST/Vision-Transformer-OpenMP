@@ -425,10 +425,11 @@ class ConfigPanel:
 class TrainPanel:
     """Embedded train/monitor form in the bottom half of the main window."""
 
-    def __init__(self, form, config, top, inner_x, inner_w):
+    def __init__(self, form, config, top, bottom, inner_x, inner_w):
         self.form = form
         self.config = config
         self.top = top
+        self.bottom = bottom
         self.inner_x = inner_x
         self.inner_w = inner_w
 
@@ -474,11 +475,11 @@ class TrainPanel:
             rely=button_row, relx=inner_x + 24)
 
         status_x = inner_x + 35
-        status_row = button_row
         self.status = form.add(
             npyscreen.FixedText, value="Ready — press Train",
-            editable=False, rely=status_row, relx=status_x,
-            max_width=max(10, min(inner_w - 35, avail(status_row, status_x))))
+            editable=False, rely=button_row, relx=status_x,
+            max_width=max(10, min(inner_w - 35,
+                                  avail(button_row, status_x))))
 
         slider_row = top + 2
         self.progress_slider = form.add(
@@ -496,10 +497,11 @@ class TrainPanel:
 
         table_top = top + 4
         avail_rows, avail_cols = form.widget_useable_space(table_top, inner_x)
+        table_height = max(2, min(avail_rows, self.bottom - table_top))
         self.table = form.add(
             npyscreen.MultiLine, values=["(not started)"],
             editable=True, rely=table_top, relx=inner_x,
-            max_height=max(2, avail_rows),
+            max_height=table_height,
             max_width=min(inner_w, avail_cols))
 
     def _set_status(self, text):
@@ -535,6 +537,8 @@ class TrainPanel:
 
         self.progress_slider.value = 0
         self.table.values = ["(starting...)"]
+        self.table.start_display_at = 0
+        self.table.cursor_line = 0
         self._set_status("Starting...")
         self.form.display()
 
@@ -628,7 +632,8 @@ class TrainPanel:
         self.form.display()
 
     # -------------------- Monitor updates --------------------
-    def while_waiting(self):
+    def while_waiting(self, display=True):
+        changed = False
         with self.lock:
             rows = list(self.rows)
             prog = dict(self.progress)
@@ -649,20 +654,25 @@ class TrainPanel:
                 }.get(prog["phase"], prog["phase"])
                 self._set_status(
                     f"Epoch {prog['epoch']}/{prog['epochs']} — {phase} {pct}%")
-                self.form.display()
+                changed = True
 
         if rows and len(rows) != self._rows_shown:
             self._rows_shown = len(rows)
-            self.table.values = [fmt_row(r) for r in rows]
-            try:
-                self.table.cursor_line = len(self.table.values) - 1
-            except Exception:
-                pass
-            self.form.display()
+            values = [fmt_row(r) for r in rows]
+            self.table.values = values
+            # Keep cursor/window inside the currently visible rows. npyscreen's
+            # MultiLine indexes _my_widgets[cursor_line - start_display_at]
+            # even when not editing, so an out-of-window cursor_line (more
+            # epochs than visible rows) raises IndexError.
+            visible = max(1, self.table.height)
+            start = max(0, len(values) - visible)
+            self.table.start_display_at = start
+            self.table.cursor_line = start
+            changed = True
 
         if err is not None:
             self._set_status(f"ERROR: {err}")
-            self.form.display()
+            changed = True
         elif done and not self._final_shown:
             self._final_shown = True
             with self.lock:
@@ -674,7 +684,11 @@ class TrainPanel:
                 self._set_status(message)
             else:
                 self._set_status(f"Done (exit {code}) — press Train to rerun")
+            changed = True
+
+        if changed and display:
             self.form.display()
+        return changed
 
 
 class DevicePanel:
@@ -714,54 +728,148 @@ class DevicePanel:
 class TrainerForm(npyscreen.FormBaseNew):
     """Main window with ConfigPanel + DevicePanel (top) and TrainPanel (bottom)."""
 
+    FIX_MINIMUM_SIZE_WHEN_CREATED = False
+
     def create(self):
         self.keypress_timeout = 2  # 0.2s for smooth monitor updates
         self.name = "Accelerating Vision Transformer Training"
         self.color = "MAINFRAME"  # main frame + title color
+        self._pending_resize = False
 
+        self._apply_layout()
+        self.config_panel = ConfigPanel(
+            self, self.config_top, self.config_inner_x, self.config_inner_w)
+        self.config_panel.create()
+        self.device_panel = DevicePanel(
+            self, self.config_top, self.config_bottom,
+            self.device_inner_x, self.device_inner_w)
+        self.device_panel.create()
+        self.train_panel = TrainPanel(
+            self, self.config_panel, self.train_top, self.train_bottom,
+            self.inner_x, self.inner_w)
+        self.train_panel.create()
+
+        self.add_handlers({"^C": self.quit_app, "^Q": self.quit_app})
+
+    def _apply_layout(self):
         rows = max(self.lines, 24)
         cols = max(self.columns, 80)
 
         box_left = 1
         box_right = cols - 2
-        inner_x = box_left + 2
-        inner_w = box_right - box_left - 3
+        self.box_left = box_left
+        self.box_right = box_right
+        self.inner_x = box_left + 2
+        self.inner_w = box_right - box_left - 3
 
         # Top row: CONFIG takes 2/3, DEVICE INFO takes 1/3.
         total_w = box_right - box_left + 1
         gap = 1
         config_w = (total_w - gap) * 2 // 3
-        self.box_left = box_left
-        self.box_right = box_right
         self.config_left = box_left
         self.config_right = box_left + config_w - 1
         self.device_left = self.config_right + gap + 1
         self.device_right = box_right
 
-        config_inner_x = self.config_left + 2
-        config_inner_w = self.config_right - self.config_left - 3
-        device_inner_x = self.device_left + 2
-        device_inner_w = self.device_right - self.device_left - 3
+        self.config_inner_x = self.config_left + 2
+        self.config_inner_w = self.config_right - self.config_left - 3
+        self.device_inner_x = self.device_left + 2
+        self.device_inner_w = self.device_right - self.device_left - 3
 
         self.config_top = 1
         self.config_bottom = self.config_top + 8
         self.train_top = self.config_bottom + 1
         self.train_bottom = rows - 2
 
-        self.config_panel = ConfigPanel(
-            self, self.config_top, config_inner_x, config_inner_w)
-        self.config_panel.create()
+    # -------------------- Terminal resize handling --------------------
+    def _capture_ui_state(self):
+        cp = self.config_panel
+        tp = self.train_panel
+        return {
+            "backend": cp.backend.value,
+            "decay": cp.decay.value,
+            "epochs": cp.epochs.value,
+            "samples": cp.samples.value,
+            "batch": cp.batch.value,
+            "lr": cp.lr.value,
+            "lr_min": cp.lr_min.value,
+            "threads": cp.threads.value,
+            "weights": cp.weights.value,
+            "status": tp.status.value,
+            "slider": tp.progress_slider.value,
+            "table_values": list(tp.table.values),
+        }
 
-        self.device_panel = DevicePanel(
-            self, self.config_top, self.config_bottom,
-            device_inner_x, device_inner_w)
-        self.device_panel.create()
+    def _restore_ui_state(self, state):
+        cp = self.config_panel
+        cp.backend.value = state["backend"]
+        cp.decay.value = state["decay"]
+        cp.epochs.value = state["epochs"]
+        cp.samples.value = state["samples"]
+        cp.batch.value = state["batch"]
+        cp.lr.value = state["lr"]
+        cp.lr_min.value = state["lr_min"]
+        cp.threads.value = state["threads"]
+        cp.weights.value = state["weights"]
 
-        self.train_panel = TrainPanel(
-            self, self.config_panel, self.train_top, inner_x, inner_w)
-        self.train_panel.create()
+        tp = self.train_panel
+        tp.status.value = state["status"]
+        tp.progress_slider.value = state["slider"]
+        tp.table.values = list(state["table_values"])
+        visible = max(1, tp.table.height)
+        start = max(0, len(tp.table.values) - visible)
+        tp.table.start_display_at = start
+        tp.table.cursor_line = start
 
-        self.add_handlers({"^C": self.quit_app, "^Q": self.quit_app})
+    def _stop_current_widget_edit(self):
+        if 0 <= self.editw < len(self._widgets__):
+            widget = self._widgets__[self.editw]
+            entry = getattr(widget, "entry_widget", None)
+            if entry is not None:
+                entry.editing = False
+                entry.how_exited = None
+            widget.editing = False
+            widget.how_exited = None
+
+    def _resize(self, *args):
+        if not self.ALLOW_RESIZE:
+            return False
+        self._pending_resize = True
+        self._stop_current_widget_edit()
+
+    def _during_edit_loop(self):
+        if self._pending_resize:
+            self._pending_resize = False
+            self._perform_resize()
+
+    def _perform_resize(self):
+        state = self._capture_ui_state()
+        self._create_screen()
+        self._clear_all_widgets()
+        self._apply_layout()
+
+        cp = self.config_panel
+        cp.top = self.config_top
+        cp.inner_x = self.config_inner_x
+        cp.inner_w = self.config_inner_w
+        cp.create()
+
+        dp = self.device_panel
+        dp.top = self.config_top
+        dp.bottom = self.config_bottom
+        dp.inner_x = self.device_inner_x
+        dp.inner_w = self.device_inner_w
+        dp.create()
+
+        tp = self.train_panel
+        tp.top = self.train_top
+        tp.bottom = self.train_bottom
+        tp.inner_x = self.inner_x
+        tp.inner_w = self.inner_w
+        tp.create()
+
+        self._restore_ui_state(state)
+        self.display()
 
     def _draw_box(self, top, left, bottom, right, title):
         pad = self.curses_pad

@@ -304,7 +304,7 @@ python3 scripts/train.py --dry-run --backend gpu --epochs 5 --batch 32
 python3 scripts/train_tui.py
 ```
 
-Launcher tự set `OMP_NUM_THREADS` cho CPU và `GPU_LR`/`GPU_LR_DECAY`/`GPU_LR_MIN` (hoặc `CUDA_LR*` cho CUDA), rồi chạy binary từ gốc repo. TUI hiển thị **một cửa sổ main**: hàng trên chia 2/3 cho form cấu hình tham số (`ConfigPanel`: checkbox xếp ngang, các trường chia cột) và 1/3 cho thông tin máy (`DevicePanel`: CPU, số core, RAM, GPU, OpenCL/CUDA, OS); bên dưới là form Train (`TrainPanel`) gồm nút **Train / Stop / Quit**, thanh tiến độ (đọc progress bar trên `stderr`) và bảng Precision/Recall/Accuracy/loss theo epoch (đọc stdout). Dùng **Stop** để dừng giữa chừng hoặc **Quit** (`Ctrl-C`/`Ctrl-Q`). TUI tự đặt `PROGRESS_BAR=1`, `BATCH_LOG=0`, `RESOURCE_REPORT=0`.
+Launcher tự set `OMP_NUM_THREADS` cho CPU và `GPU_LR`/`GPU_LR_DECAY`/`GPU_LR_MIN` (hoặc `CUDA_LR*` cho CUDA), rồi chạy binary từ gốc repo. TUI hiển thị **một cửa sổ main**: hàng trên chia 2/3 cho form cấu hình tham số (`ConfigPanel`: checkbox xếp ngang, các trường chia cột) và 1/3 cho thông tin máy (`DevicePanel`: CPU, số core, RAM, GPU, OpenCL/CUDA, OS); bên dưới là form Train (`TrainPanel`) gồm nút **Train / Stop / Quit**, thanh tiến độ (đọc progress bar trên `stderr`) và bảng Precision/Recall/Accuracy/loss theo epoch (đọc stdout). Dùng **Stop** để dừng giữa chừng hoặc **Quit** (`Ctrl-C`/`Ctrl-Q`). TUI tự đặt `PROGRESS_BAR=1`, `BATCH_LOG=0`, `RESOURCE_REPORT=0`, `LC_NUMERIC=C`.
 
 ## Log từng batch (theo dõi từng bước)
 
