@@ -5,7 +5,8 @@ Run: python3 scripts/train_tui.py
 The main window is split in half, each half being its own embedded form:
 - Top half    (ConfigPanel): training parameters.
 - Bottom half (TrainPanel): Train / Stop / Quit buttons + progress bar +
-  per-epoch Precision/Recall/Accuracy table updated in real time.
+  per-epoch Precision/Recall/Accuracy table (plus learning rate and epoch
+  time when the terminal is wide enough) updated in real time.
 
 Requires: pip install npyscreen
 """
@@ -46,10 +47,24 @@ EPOCH_RE = re.compile(
     r".*?test recall:\s*([0-9.,]+)%"
 )
 
-HEADER = ("{:>5} | {:>9} {:>5} {:>5} | {:>8} {:>5} {:>5} | {:>8} | {:>7}")
-HEADER = HEADER.format(
+# Per-epoch learning rate and wall-clock time printed after the 10 metrics.
+# Both trainers print "- lr: <val>" and "- time: <secs> s"; the CPU trainer
+# omits lr on old builds, so the columns fall back to "-" when missing.
+LR_RE = re.compile(r"-\s*lr:\s*([0-9.,eE+-]+)")
+TIME_RE = re.compile(r"-\s*time:\s*([0-9.,eE+-]+)\s*s")
+
+# Compact table (kept for terminals too narrow for the lr/time columns).
+HEADER_COMPACT = "{:>5} | {:>9} {:>5} {:>5} | {:>8} {:>5} {:>5} | {:>8} | {:>7}"
+HEADER_COMPACT = HEADER_COMPACT.format(
     "Epoch", "train acc", "prec", "rec", "test acc", "prec", "rec",
     "testloss", "trloss"
+)
+# Full table: adds per-epoch learning rate and time.
+HEADER_FULL = ("{:>5} | {:>8} | {:>8} | {:>9} {:>5} {:>5} | "
+               "{:>8} {:>5} {:>5} | {:>8} | {:>7}")
+HEADER_FULL = HEADER_FULL.format(
+    "Epoch", "lr", "time(s)", "train acc", "prec", "rec",
+    "test acc", "prec", "rec", "testloss", "trloss"
 )
 
 # Progress bar printed by indicators on stderr:
@@ -219,7 +234,7 @@ def parse_epoch(line):
     m = EPOCH_RE.search(line)
     if not m:
         return None
-    return {
+    row = {
         "epoch": int(m.group(1)),
         "epochs": int(m.group(2)),
         "train_loss": _parse_number(m.group(3)),
@@ -231,6 +246,11 @@ def parse_epoch(line):
         "test_prec": _parse_number(m.group(9)),
         "test_rec": _parse_number(m.group(10)),
     }
+    lr_m = LR_RE.search(line)
+    time_m = TIME_RE.search(line)
+    row["lr"] = _parse_number(lr_m.group(1)) if lr_m else None
+    row["time_s"] = _parse_number(time_m.group(1)) if time_m else None
+    return row
 
 
 def parse_progress(line):
@@ -247,7 +267,16 @@ def parse_progress(line):
     }
 
 
-def fmt_row(r):
+def fmt_row(r, full=True):
+    if full:
+        lr = "-" if r.get("lr") is None else format(r["lr"], ".5f")
+        secs = "-" if r.get("time_s") is None else format(r["time_s"], ".2f")
+        return ("{:>5} | {:>8} | {:>8} | {:>9.2f} {:>5.2f} {:>5.2f} | "
+                "{:>8.2f} {:>5.2f} {:>5.2f} | {:>8.4f} | {:>7.4f}").format(
+            f"{r['epoch']}/{r['epochs']}", lr, secs,
+            r["train_acc"], r["train_prec"], r["train_rec"],
+            r["test_acc"], r["test_prec"], r["test_rec"],
+            r["test_loss"], r["train_loss"])
     return ("{:>5} | {:>9.2f} {:>5.2f} {:>5.2f} | "
             "{:>8.2f} {:>5.2f} {:>5.2f} | {:>8.4f} | {:>7.4f}").format(
         f"{r['epoch']}/{r['epochs']}",
@@ -548,8 +577,10 @@ class TrainPanel:
             max_height=1, max_width=min(inner_w, avail(slider_row, inner_x)))
 
         header_row = top + 3
+        self.full = inner_w >= len(HEADER_FULL)
         self.table_header = form.add(
-            npyscreen.FixedText, value=HEADER,
+            npyscreen.FixedText,
+            value=HEADER_FULL if self.full else HEADER_COMPACT,
             color="STANDOUT", editable=False,
             rely=header_row, relx=inner_x,
             max_width=min(inner_w, avail(header_row, inner_x)))
@@ -728,7 +759,7 @@ class TrainPanel:
 
         if rows and len(rows) != self._rows_shown:
             self._rows_shown = len(rows)
-            values = [fmt_row(r) for r in rows]
+            values = [fmt_row(r, self.full) for r in rows]
             self.table.values = values
             # Keep cursor/window inside the currently visible rows. npyscreen's
             # MultiLine indexes _my_widgets[cursor_line - start_display_at]
@@ -889,7 +920,12 @@ class TrainerForm(npyscreen.FormBaseNew):
         tp = self.train_panel
         tp.status.value = state["status"]
         tp.progress_slider.value = state["slider"]
-        tp.table.values = list(state["table_values"])
+        if tp.rows:
+            # Re-render rows so a width change can switch between the full
+            # (lr/time) and compact table layouts.
+            tp.table.values = [fmt_row(r, tp.full) for r in tp.rows]
+        else:
+            tp.table.values = list(state["table_values"])
         visible = max(1, tp.table.height)
         start = max(0, len(tp.table.values) - visible)
         tp.table.start_display_at = start

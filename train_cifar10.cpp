@@ -594,6 +594,7 @@ int main(int argc, char **argv)
              << " - failed: " << failed_updates
              << " - train eval failed: " << train_result.failed_samples
              << " - test eval failed: " << test_result.failed_samples
+             << " - lr: " << setprecision(6) << learning_rate
              << " - time: " << setprecision(6) << epoch_seconds << " s"
              << " - train updates/s: "
              << (update_seconds > 0.0
