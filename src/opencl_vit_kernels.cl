@@ -667,17 +667,24 @@ __kernel void softmax_ce(__global const float *logits,
 
 /* ============================ update ===================================== */
 
-/* param -= lr * grad */
+/* SGD with momentum + L2 weight decay:
+ *   v = momentum * v + grad + weight_decay * param
+ *   param -= lr * v
+ */
 __kernel void sgd_update(__global float *param,
                          __global const float *grad,
+                         __global float *velocity,
                          float lr,
+                         float momentum,
+                         float weight_decay,
                          int n)
 {
     int i = get_global_id(0);
     if (i >= n) {
         return;
     }
-    param[i] -= lr * grad[i];
+    velocity[i] = momentum * velocity[i] + grad[i] + weight_decay * param[i];
+    param[i] -= lr * velocity[i];
 }
 
 __kernel void add(__global const float *a,

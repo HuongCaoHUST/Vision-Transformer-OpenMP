@@ -56,6 +56,8 @@ TensorStatus vision_transformer_train_step(
     const Tensor *image,
     size_t target_class,
     float learning_rate,
+    float momentum,
+    float weight_decay,
     float *loss);
 
 size_t vision_transformer_number_of_classes(const VisionTransformer *model);

@@ -36,7 +36,9 @@ Tensor *transformer_encoder_backward(
     TransformerEncoder *block,
     const Tensor *input,
     const Tensor *output_gradient,
-    float learning_rate);
+    float learning_rate,
+    float momentum,
+    float weight_decay);
 
 size_t transformer_encoder_embedding_dimension(const TransformerEncoder *block);
 

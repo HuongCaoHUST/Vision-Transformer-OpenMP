@@ -31,6 +31,8 @@ struct VisionTransformer {
     TransformerEncoder **encoder_blocks;
     Tensor *classifier_weight;
     Tensor *classifier_bias;
+    float *classifier_weight_velocity;
+    float *classifier_bias_velocity;
 };
 
 static const unsigned char weights_magic[8] = {
@@ -359,7 +361,13 @@ VisionTransformer *vision_transformer_create(
     model->classifier_weight = create_classifier_weight(
         embedding_dimension, number_of_classes);
     model->classifier_bias = create_classifier_bias(number_of_classes);
-    if (model->classifier_weight == NULL || model->classifier_bias == NULL) {
+    model->classifier_weight_velocity = (float *)calloc(
+        embedding_dimension * number_of_classes, sizeof(float));
+    model->classifier_bias_velocity = (float *)calloc(
+        number_of_classes, sizeof(float));
+    if (model->classifier_weight == NULL || model->classifier_bias == NULL
+        || model->classifier_weight_velocity == NULL
+        || model->classifier_bias_velocity == NULL) {
         vision_transformer_free(model);
         return NULL;
     }
@@ -387,6 +395,8 @@ void vision_transformer_free(VisionTransformer *model)
     position_embedding_free(model->position_embedding);
     tensor_free(model->classifier_weight);
     tensor_free(model->classifier_bias);
+    free(model->classifier_weight_velocity);
+    free(model->classifier_bias_velocity);
     free(model);
 }
 
@@ -628,6 +638,8 @@ TensorStatus vision_transformer_train_step(
     const Tensor *image,
     size_t target_class,
     float learning_rate,
+    float momentum,
+    float weight_decay,
     float *loss)
 {
     Tensor *patches = NULL;
@@ -755,14 +767,24 @@ TensorStatus vision_transformer_train_step(
     for (i = 0; i < model->embedding_dimension; ++i) {
         size_t class_index;
         for (class_index = 0; class_index < model->number_of_classes; ++class_index) {
-            tensor_data_mut(model->classifier_weight)[
-                i * model->number_of_classes + class_index] -=
-                learning_rate * tensor_data(features)[i] * tensor_data(gradient)[class_index];
+            const size_t offset = i * model->number_of_classes + class_index;
+            const float weight_gradient =
+                tensor_data(features)[i] * tensor_data(gradient)[class_index];
+            model->classifier_weight_velocity[offset] =
+                momentum * model->classifier_weight_velocity[offset]
+                + weight_gradient
+                + weight_decay * tensor_data_mut(model->classifier_weight)[offset];
+            tensor_data_mut(model->classifier_weight)[offset] -=
+                learning_rate * model->classifier_weight_velocity[offset];
         }
     }
     for (i = 0; i < model->number_of_classes; ++i) {
+        model->classifier_bias_velocity[i] =
+            momentum * model->classifier_bias_velocity[i]
+            + tensor_data(gradient)[i]
+            + weight_decay * tensor_data_mut(model->classifier_bias)[i];
         tensor_data_mut(model->classifier_bias)[i] -=
-            learning_rate * tensor_data(gradient)[i];
+            learning_rate * model->classifier_bias_velocity[i];
     }
     profiler_add_scoped(PROF_BWD_CLASSIFIER_UPDATE, profiler_now() - section_start);
 
@@ -784,7 +806,9 @@ TensorStatus vision_transformer_train_step(
             model->encoder_blocks[i - 1],
             block_inputs[i - 1],
             current_gradient,
-            learning_rate);
+            learning_rate,
+            momentum,
+            weight_decay);
         tensor_free(current_gradient);
         current_gradient = next_gradient;
         next_gradient = NULL;
@@ -797,7 +821,8 @@ TensorStatus vision_transformer_train_step(
 
     section_start = profiler_now();
     next_gradient = position_embedding_backward(
-        model->position_embedding, current_gradient, learning_rate);
+        model->position_embedding, current_gradient, learning_rate,
+        momentum, weight_decay);
     tensor_free(current_gradient);
     current_gradient = next_gradient;
     next_gradient = NULL;
@@ -808,7 +833,8 @@ TensorStatus vision_transformer_train_step(
     profiler_add_scoped(PROF_BWD_POS, profiler_now() - section_start);
 
     section_start = profiler_now();
-    patch_gradient = cls_token_backward(model->cls_token, current_gradient, learning_rate);
+    patch_gradient = cls_token_backward(
+        model->cls_token, current_gradient, learning_rate, momentum, weight_decay);
     tensor_free(current_gradient);
     current_gradient = NULL;
     if (patch_gradient == NULL) {
@@ -819,7 +845,8 @@ TensorStatus vision_transformer_train_step(
 
     section_start = profiler_now();
     status = patch_embedding_backward(
-        model->patch_embedding, image, patch_gradient, learning_rate);
+        model->patch_embedding, image, patch_gradient, learning_rate,
+        momentum, weight_decay);
     profiler_add_scoped(PROF_BWD_PATCH, profiler_now() - section_start);
 
     profiler_add_scoped(PROF_BWD_TOTAL, profiler_now() - backward_start);

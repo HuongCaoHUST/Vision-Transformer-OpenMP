@@ -29,7 +29,9 @@ size_t position_embedding_embedding_dimension(const PositionEmbedding *layer);
 Tensor *position_embedding_backward(
     PositionEmbedding *layer,
     const Tensor *output_gradient,
-    float learning_rate);
+    float learning_rate,
+    float momentum,
+    float weight_decay);
 
 #ifdef __cplusplus
 }

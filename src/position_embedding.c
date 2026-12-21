@@ -8,6 +8,7 @@ struct PositionEmbedding {
     size_t sequence_length;
     size_t embedding_dimension;
     Tensor *value;
+    float *velocity;
 };
 
 PositionEmbedding *position_embedding_create(
@@ -29,8 +30,10 @@ PositionEmbedding *position_embedding_create(
     shape[0] = sequence_length;
     shape[1] = embedding_dimension;
     layer->value = tensor_zeros(shape, 2);
-    if (layer->value == NULL) {
-        free(layer);
+    layer->velocity = (float *)calloc(
+        sequence_length * embedding_dimension, sizeof(float));
+    if (layer->value == NULL || layer->velocity == NULL) {
+        position_embedding_free(layer);
         return NULL;
     }
 
@@ -45,6 +48,7 @@ void position_embedding_free(PositionEmbedding *layer)
 {
     if (layer != NULL) {
         tensor_free(layer->value);
+        free(layer->velocity);
         free(layer);
     }
 }
@@ -109,7 +113,9 @@ size_t position_embedding_embedding_dimension(const PositionEmbedding *layer)
 Tensor *position_embedding_backward(
     PositionEmbedding *layer,
     const Tensor *output_gradient,
-    float learning_rate)
+    float learning_rate,
+    float momentum,
+    float weight_decay)
 {
     const size_t *shape;
     const float *gradient_data;
@@ -136,7 +142,10 @@ Tensor *position_embedding_backward(
     gradient_data = tensor_data(output_gradient);
     position_data = tensor_data_mut(layer->value);
     for (i = 0; i < tensor_numel(output_gradient); ++i) {
-        position_data[i] -= learning_rate * gradient_data[i];
+        layer->velocity[i] =
+            momentum * layer->velocity[i] + gradient_data[i]
+            + weight_decay * position_data[i];
+        position_data[i] -= learning_rate * layer->velocity[i];
     }
 
     return input_gradient;

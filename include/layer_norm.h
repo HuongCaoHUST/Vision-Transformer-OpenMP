@@ -22,7 +22,9 @@ Tensor *layer_norm_backward(
     LayerNorm *layer,
     const Tensor *input,
     const Tensor *output_gradient,
-    float learning_rate);
+    float learning_rate,
+    float momentum,
+    float weight_decay);
 
 float *layer_norm_gamma_mut(LayerNorm *layer);
 float *layer_norm_beta_mut(LayerNorm *layer);

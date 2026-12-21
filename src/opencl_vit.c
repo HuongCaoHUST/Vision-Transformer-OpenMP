@@ -53,6 +53,8 @@ struct GpuVit {
     Layout layout;
     int batch;
     char error[256];
+    float momentum;
+    float weight_decay;
 
     cl_context ctx;
     cl_command_queue queue;
@@ -68,6 +70,7 @@ struct GpuVit {
 
     cl_mem params;
     cl_mem grads;
+    cl_mem velocity;
     cl_mem PW, PB, CLS, POS, CW, CB;
     cl_mem GPW, GPB, GCLS, GPOS, GCW, GCB;
     BlockBufs P[MAX_BLOCKS];
@@ -583,6 +586,17 @@ GpuVit *gpu_vit_create(const VisionTransformer *source, size_t batch_size)
     if (err != CL_SUCCESS) { fail(gpu, "params", err); goto error; }
     gpu->grads = mkbuf(gpu->ctx, gpu->layout.total * sizeof(float), &err);
     if (err != CL_SUCCESS) { fail(gpu, "grads", err); goto error; }
+    gpu->velocity = mkbuf(gpu->ctx, gpu->layout.total * sizeof(float), &err);
+    if (err != CL_SUCCESS) { fail(gpu, "velocity", err); goto error; }
+    {
+        float *zero = (float *)calloc(gpu->layout.total, sizeof(float));
+        if (zero == NULL) { fail(gpu, "velocity zero alloc", 0); goto error; }
+        err = clEnqueueWriteBuffer(gpu->queue, gpu->velocity, CL_TRUE, 0,
+                                   gpu->layout.total * sizeof(float), zero,
+                                   0, NULL, NULL);
+        free(zero);
+        if (err != CL_SUCCESS) { fail(gpu, "zero velocity", err); goto error; }
+    }
 
     /* Parameter sub-buffers. */
     {
@@ -714,6 +728,14 @@ error:
     free(src);
     gpu_vit_free(gpu);
     return NULL;
+}
+
+void gpu_vit_set_optimizer(GpuVit *gpu, float momentum, float weight_decay)
+{
+    if (gpu != NULL) {
+        gpu->momentum = momentum;
+        gpu->weight_decay = weight_decay;
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -989,7 +1011,10 @@ static int sgd_update(GpuVit *gpu, float lr)
 {
     cl_kernel k = gpu->k_sgd_update;
     if (argm(gpu, k, 0, gpu->params) || argm(gpu, k, 1, gpu->grads) ||
-        argf(gpu, k, 2, lr) || argi(gpu, k, 3, (int)gpu->layout.total)) {
+        argm(gpu, k, 2, gpu->velocity) || argf(gpu, k, 3, lr) ||
+        argf(gpu, k, 4, gpu->momentum) ||
+        argf(gpu, k, 5, gpu->weight_decay) ||
+        argi(gpu, k, 6, (int)gpu->layout.total)) {
         return -1;
     }
     return launch(gpu, k, 1, gpu->layout.total, 1, 1);

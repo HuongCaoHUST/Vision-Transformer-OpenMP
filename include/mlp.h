@@ -36,7 +36,9 @@ Tensor *mlp_backward(
     MlpBlock *layer,
     const Tensor *input,
     const Tensor *output_gradient,
-    float learning_rate);
+    float learning_rate,
+    float momentum,
+    float weight_decay);
 
 #ifdef __cplusplus
 }

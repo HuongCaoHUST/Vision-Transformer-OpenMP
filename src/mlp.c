@@ -13,6 +13,10 @@ struct MlpBlock {
     Tensor *input_bias;
     Tensor *output_weight;
     Tensor *output_bias;
+    float *input_weight_velocity;
+    float *input_bias_velocity;
+    float *output_weight_velocity;
+    float *output_bias_velocity;
 };
 
 static Tensor *create_weight(
@@ -60,9 +64,17 @@ MlpBlock *mlp_create_seeded(
     layer->input_bias = create_bias(hidden_dimension);
     layer->output_weight = create_weight(hidden_dimension, input_dimension, seed + 2u);
     layer->output_bias = create_bias(input_dimension);
+    layer->input_weight_velocity = (float *)calloc(
+        input_dimension * hidden_dimension, sizeof(float));
+    layer->input_bias_velocity = (float *)calloc(hidden_dimension, sizeof(float));
+    layer->output_weight_velocity = (float *)calloc(
+        hidden_dimension * input_dimension, sizeof(float));
+    layer->output_bias_velocity = (float *)calloc(input_dimension, sizeof(float));
 
     if (layer->input_weight == NULL || layer->input_bias == NULL
-        || layer->output_weight == NULL || layer->output_bias == NULL) {
+        || layer->output_weight == NULL || layer->output_bias == NULL
+        || layer->input_weight_velocity == NULL || layer->input_bias_velocity == NULL
+        || layer->output_weight_velocity == NULL || layer->output_bias_velocity == NULL) {
         mlp_free(layer);
         return NULL;
     }
@@ -82,6 +94,10 @@ void mlp_free(MlpBlock *layer)
         tensor_free(layer->input_bias);
         tensor_free(layer->output_weight);
         tensor_free(layer->output_bias);
+        free(layer->input_weight_velocity);
+        free(layer->input_bias_velocity);
+        free(layer->output_weight_velocity);
+        free(layer->output_bias_velocity);
         free(layer);
     }
 }
@@ -235,7 +251,9 @@ Tensor *mlp_backward(
     MlpBlock *layer,
     const Tensor *input,
     const Tensor *output_gradient,
-    float learning_rate)
+    float learning_rate,
+    float momentum,
+    float weight_decay)
 {
     const size_t *input_shape;
     const float *input_data;
@@ -245,6 +263,7 @@ Tensor *mlp_backward(
     float *input_bias_data;
     float *output_weight_data;
     float *output_bias_data;
+    float *input_weight_gradient;
     Tensor *input_gradient;
     float *hidden_linear;
     float *hidden_gradient;
@@ -330,6 +349,15 @@ Tensor *mlp_backward(
     }
     profiler_add_scoped(PROF_BWD_MLP_INPUT_GRAD, profiler_now() - section_start);
 
+    input_weight_gradient = (float *)calloc(
+        layer->input_dimension * layer->hidden_dimension, sizeof(float));
+    if (input_weight_gradient == NULL) {
+        tensor_free(input_gradient);
+        free(hidden_linear);
+        free(hidden_gradient);
+        return NULL;
+    }
+
     section_start = profiler_now();
     #pragma omp parallel for schedule(static)
     for (hidden_column = 0; hidden_column < layer->hidden_dimension; ++hidden_column) {
@@ -337,14 +365,31 @@ Tensor *mlp_backward(
         for (row = 0; row < rows; ++row) {
             bias_gradient += hidden_gradient[row * layer->hidden_dimension + hidden_column];
             for (input_column = 0; input_column < layer->input_dimension; ++input_column) {
-                input_weight_data[input_column * layer->hidden_dimension + hidden_column] -=
-                    learning_rate
-                    * input_data[row * layer->input_dimension + input_column]
+                input_weight_gradient[
+                    input_column * layer->hidden_dimension + hidden_column] +=
+                    input_data[row * layer->input_dimension + input_column]
                     * hidden_gradient[row * layer->hidden_dimension + hidden_column];
             }
         }
-        input_bias_data[hidden_column] -= learning_rate * bias_gradient;
+        layer->input_bias_velocity[hidden_column] =
+            momentum * layer->input_bias_velocity[hidden_column]
+            + bias_gradient + weight_decay * input_bias_data[hidden_column];
+        input_bias_data[hidden_column] -= learning_rate
+            * layer->input_bias_velocity[hidden_column];
     }
+
+    for (input_column = 0; input_column < layer->input_dimension; ++input_column) {
+        for (hidden_column = 0; hidden_column < layer->hidden_dimension; ++hidden_column) {
+            const size_t offset = input_column * layer->hidden_dimension + hidden_column;
+            layer->input_weight_velocity[offset] =
+                momentum * layer->input_weight_velocity[offset]
+                + input_weight_gradient[offset]
+                + weight_decay * input_weight_data[offset];
+            input_weight_data[offset] -= learning_rate
+                * layer->input_weight_velocity[offset];
+        }
+    }
+    free(input_weight_gradient);
     profiler_add_scoped(PROF_BWD_MLP_INPUT_UPDATE, profiler_now() - section_start);
 
     section_start = profiler_now();
@@ -358,8 +403,15 @@ Tensor *mlp_backward(
                 weight_gradient += activated
                     * output_gradient_data[row * layer->input_dimension + output_column];
             }
-            output_weight_data[hidden_column * layer->input_dimension + output_column] -=
-                learning_rate * weight_gradient;
+            {
+                const size_t offset =
+                    hidden_column * layer->input_dimension + output_column;
+                layer->output_weight_velocity[offset] =
+                    momentum * layer->output_weight_velocity[offset]
+                    + weight_gradient + weight_decay * output_weight_data[offset];
+                output_weight_data[offset] -= learning_rate
+                    * layer->output_weight_velocity[offset];
+            }
         }
     }
 
@@ -368,7 +420,11 @@ Tensor *mlp_backward(
         for (row = 0; row < rows; ++row) {
             bias_gradient += output_gradient_data[row * layer->input_dimension + output_column];
         }
-        output_bias_data[output_column] -= learning_rate * bias_gradient;
+        layer->output_bias_velocity[output_column] =
+            momentum * layer->output_bias_velocity[output_column]
+            + bias_gradient + weight_decay * output_bias_data[output_column];
+        output_bias_data[output_column] -= learning_rate
+            * layer->output_bias_velocity[output_column];
     }
     profiler_add_scoped(PROF_BWD_MLP_OUTPUT_UPDATE, profiler_now() - section_start);
 

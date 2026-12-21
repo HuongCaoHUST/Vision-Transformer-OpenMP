@@ -16,6 +16,8 @@ struct PatchEmbedding {
     size_t number_of_patches;
     Tensor *weights;
     Tensor *bias;
+    float *weights_velocity;
+    float *bias_velocity;
 };
 
 static int multiplication_overflows(size_t left, size_t right)
@@ -69,7 +71,11 @@ PatchEmbedding *patch_embedding_create(
 
     layer->weights = tensor_zeros(weights_shape, 2);
     layer->bias = tensor_zeros(bias_shape, 1);
-    if (layer->weights == NULL || layer->bias == NULL) {
+    layer->weights_velocity = (float *)calloc(
+        layer->patch_dimension * embedding_dim, sizeof(float));
+    layer->bias_velocity = (float *)calloc(embedding_dim, sizeof(float));
+    if (layer->weights == NULL || layer->bias == NULL
+        || layer->weights_velocity == NULL || layer->bias_velocity == NULL) {
         patch_embedding_free(layer);
         return NULL;
     }
@@ -85,6 +91,8 @@ void patch_embedding_free(PatchEmbedding *layer)
     if (layer != NULL) {
         tensor_free(layer->weights);
         tensor_free(layer->bias);
+        free(layer->weights_velocity);
+        free(layer->bias_velocity);
         free(layer);
     }
 }
@@ -226,13 +234,18 @@ TensorStatus patch_embedding_backward(
     PatchEmbedding *layer,
     const Tensor *image,
     const Tensor *output_gradient,
-    float learning_rate)
+    float learning_rate,
+    float momentum,
+    float weight_decay)
 {
     const size_t *gradient_shape;
     const float *image_data;
     const float *gradient_data;
     float *weight_data;
     float *bias_data;
+    float *weight_gradient;
+    float *bias_gradient;
+    size_t weight_index;
     size_t patch_row;
     size_t patch_column;
     size_t row;
@@ -265,6 +278,15 @@ TensorStatus patch_embedding_backward(
     weight_data = tensor_data_mut(layer->weights);
     bias_data = tensor_data_mut(layer->bias);
 
+    weight_gradient = (float *)calloc(
+        layer->patch_dimension * layer->embedding_dimension, sizeof(float));
+    bias_gradient = (float *)calloc(layer->embedding_dimension, sizeof(float));
+    if (weight_gradient == NULL || bias_gradient == NULL) {
+        free(weight_gradient);
+        free(bias_gradient);
+        return TENSOR_ERROR_ALLOCATION;
+    }
+
     for (patch_row = 0; patch_row < layer->patches_per_column; ++patch_row) {
         for (patch_column = 0; patch_column < layer->patches_per_row; ++patch_column) {
             patch_index = patch_row * layer->patches_per_row + patch_column;
@@ -275,7 +297,7 @@ TensorStatus patch_embedding_backward(
                     gradient_data[patch_index * layer->embedding_dimension + embedding_index];
                 patch_offset = 0;
 
-                bias_data[embedding_index] -= learning_rate * output_gradient_value;
+                bias_gradient[embedding_index] += output_gradient_value;
                 for (row = 0; row < layer->patch_size; ++row) {
                     for (column = 0; column < layer->patch_size; ++column) {
                         const size_t image_row = patch_row * layer->patch_size + row;
@@ -284,9 +306,9 @@ TensorStatus patch_embedding_backward(
                             (image_row * layer->image_width + image_column) * layer->channels;
 
                         for (channel = 0; channel < layer->channels; ++channel) {
-                            weight_data[patch_offset * layer->embedding_dimension
-                                        + embedding_index] -=
-                                learning_rate * image_data[pixel_offset + channel]
+                            weight_gradient[patch_offset * layer->embedding_dimension
+                                            + embedding_index] +=
+                                image_data[pixel_offset + channel]
                                 * output_gradient_value;
                             ++patch_offset;
                         }
@@ -295,6 +317,28 @@ TensorStatus patch_embedding_backward(
             }
         }
     }
+
+    for (embedding_index = 0;
+         embedding_index < layer->embedding_dimension;
+         ++embedding_index) {
+        for (weight_index = 0;
+             weight_index < layer->patch_dimension;
+             ++weight_index) {
+            const size_t offset =
+                weight_index * layer->embedding_dimension + embedding_index;
+            layer->weights_velocity[offset] =
+                momentum * layer->weights_velocity[offset]
+                + weight_gradient[offset] + weight_decay * weight_data[offset];
+            weight_data[offset] -= learning_rate * layer->weights_velocity[offset];
+        }
+        layer->bias_velocity[embedding_index] =
+            momentum * layer->bias_velocity[embedding_index]
+            + bias_gradient[embedding_index] + weight_decay * bias_data[embedding_index];
+        bias_data[embedding_index] -= learning_rate * layer->bias_velocity[embedding_index];
+    }
+
+    free(weight_gradient);
+    free(bias_gradient);
 
     return TENSOR_OK;
 }

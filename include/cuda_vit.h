@@ -24,6 +24,9 @@ typedef struct CudaVit CudaVit;
  * of samples processed per call (>= 1).  Returns NULL on failure. */
 CudaVit *cuda_vit_create(const VisionTransformer *source, size_t batch_size);
 
+/* Set SGD momentum and weight-decay coefficients (0 = plain SGD). */
+void cuda_vit_set_optimizer(CudaVit *cuda, float momentum, float weight_decay);
+
 void cuda_vit_free(CudaVit *cuda);
 
 /* Forward-only over `count` images (count <= batch_size).  Writes logits

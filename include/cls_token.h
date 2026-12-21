@@ -24,7 +24,9 @@ size_t cls_token_embedding_dimension(const ClsToken *layer);
 Tensor *cls_token_backward(
     ClsToken *layer,
     const Tensor *output_gradient,
-    float learning_rate);
+    float learning_rate,
+    float momentum,
+    float weight_decay);
 
 #ifdef __cplusplus
 }

@@ -8,6 +8,8 @@ struct LayerNorm {
     float epsilon;
     Tensor *gamma;
     Tensor *beta;
+    float *gamma_velocity;
+    float *beta_velocity;
 };
 
 LayerNorm *layer_norm_create(size_t normalized_dimension, float epsilon)
@@ -28,7 +30,10 @@ LayerNorm *layer_norm_create(size_t normalized_dimension, float epsilon)
     shape[0] = normalized_dimension;
     layer->gamma = tensor_ones(shape, 1);
     layer->beta = tensor_zeros(shape, 1);
-    if (layer->gamma == NULL || layer->beta == NULL) {
+    layer->gamma_velocity = (float *)calloc(normalized_dimension, sizeof(float));
+    layer->beta_velocity = (float *)calloc(normalized_dimension, sizeof(float));
+    if (layer->gamma == NULL || layer->beta == NULL
+        || layer->gamma_velocity == NULL || layer->beta_velocity == NULL) {
         layer_norm_free(layer);
         return NULL;
     }
@@ -49,6 +54,8 @@ void layer_norm_free(LayerNorm *layer)
     if (layer != NULL) {
         tensor_free(layer->gamma);
         tensor_free(layer->beta);
+        free(layer->gamma_velocity);
+        free(layer->beta_velocity);
         free(layer);
     }
 }
@@ -114,7 +121,9 @@ Tensor *layer_norm_backward(
     LayerNorm *layer,
     const Tensor *input,
     const Tensor *output_gradient,
-    float learning_rate)
+    float learning_rate,
+    float momentum,
+    float weight_decay)
 {
     const size_t *input_shape;
     const float *input_data;
@@ -203,8 +212,14 @@ Tensor *layer_norm_backward(
     }
 
     for (column = 0; column < layer->normalized_dimension; ++column) {
-        gamma_data[column] -= learning_rate * gamma_gradient[column];
-        beta_data[column] -= learning_rate * beta_gradient[column];
+        layer->gamma_velocity[column] =
+            momentum * layer->gamma_velocity[column] + gamma_gradient[column]
+            + weight_decay * gamma_data[column];
+        layer->beta_velocity[column] =
+            momentum * layer->beta_velocity[column] + beta_gradient[column]
+            + weight_decay * beta_data[column];
+        gamma_data[column] -= learning_rate * layer->gamma_velocity[column];
+        beta_data[column] -= learning_rate * layer->beta_velocity[column];
     }
 
     free(gamma_gradient);

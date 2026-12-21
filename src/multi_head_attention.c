@@ -18,6 +18,14 @@ struct MultiHeadAttention {
     Tensor *key_bias;
     Tensor *value_bias;
     Tensor *output_bias;
+    float *query_weight_velocity;
+    float *key_weight_velocity;
+    float *value_weight_velocity;
+    float *output_weight_velocity;
+    float *query_bias_velocity;
+    float *key_bias_velocity;
+    float *value_bias_velocity;
+    float *output_bias_velocity;
 };
 
 static void initialize_projection(Tensor *matrix, size_t dimension, uint32_t seed)
@@ -71,11 +79,27 @@ MultiHeadAttention *multi_head_attention_create_seeded(
     layer->key_bias = create_bias(embedding_dimension);
     layer->value_bias = create_bias(embedding_dimension);
     layer->output_bias = create_bias(embedding_dimension);
+    layer->query_weight_velocity = (float *)calloc(
+        embedding_dimension * embedding_dimension, sizeof(float));
+    layer->key_weight_velocity = (float *)calloc(
+        embedding_dimension * embedding_dimension, sizeof(float));
+    layer->value_weight_velocity = (float *)calloc(
+        embedding_dimension * embedding_dimension, sizeof(float));
+    layer->output_weight_velocity = (float *)calloc(
+        embedding_dimension * embedding_dimension, sizeof(float));
+    layer->query_bias_velocity = (float *)calloc(embedding_dimension, sizeof(float));
+    layer->key_bias_velocity = (float *)calloc(embedding_dimension, sizeof(float));
+    layer->value_bias_velocity = (float *)calloc(embedding_dimension, sizeof(float));
+    layer->output_bias_velocity = (float *)calloc(embedding_dimension, sizeof(float));
 
     if (layer->query_weight == NULL || layer->key_weight == NULL
         || layer->value_weight == NULL || layer->output_weight == NULL
         || layer->query_bias == NULL || layer->key_bias == NULL
-        || layer->value_bias == NULL || layer->output_bias == NULL) {
+        || layer->value_bias == NULL || layer->output_bias == NULL
+        || layer->query_weight_velocity == NULL || layer->key_weight_velocity == NULL
+        || layer->value_weight_velocity == NULL || layer->output_weight_velocity == NULL
+        || layer->query_bias_velocity == NULL || layer->key_bias_velocity == NULL
+        || layer->value_bias_velocity == NULL || layer->output_bias_velocity == NULL) {
         multi_head_attention_free(layer);
         return NULL;
     }
@@ -101,6 +125,14 @@ void multi_head_attention_free(MultiHeadAttention *layer)
         tensor_free(layer->key_bias);
         tensor_free(layer->value_bias);
         tensor_free(layer->output_bias);
+        free(layer->query_weight_velocity);
+        free(layer->key_weight_velocity);
+        free(layer->value_weight_velocity);
+        free(layer->output_weight_velocity);
+        free(layer->query_bias_velocity);
+        free(layer->key_bias_velocity);
+        free(layer->value_bias_velocity);
+        free(layer->output_bias_velocity);
         free(layer);
     }
 }
@@ -313,7 +345,9 @@ Tensor *multi_head_attention_backward(
     MultiHeadAttention *layer,
     const Tensor *input,
     const Tensor *output_gradient,
-    float learning_rate)
+    float learning_rate,
+    float momentum,
+    float weight_decay)
 {
     const size_t *input_shape;
     const float *input_data;
@@ -598,15 +632,39 @@ Tensor *multi_head_attention_backward(
     for (input_column = 0; input_column < dimension; ++input_column) {
         for (output_column = 0; output_column < dimension; ++output_column) {
             const size_t offset = input_column * dimension + output_column;
-            query_weight[offset] -= learning_rate * query_weight_gradient[offset];
-            key_weight[offset] -= learning_rate * key_weight_gradient[offset];
-            value_weight[offset] -= learning_rate * value_weight_gradient[offset];
-            output_weight[offset] -= learning_rate * output_weight_gradient[offset];
+            layer->query_weight_velocity[offset] =
+                momentum * layer->query_weight_velocity[offset]
+                + query_weight_gradient[offset] + weight_decay * query_weight[offset];
+            layer->key_weight_velocity[offset] =
+                momentum * layer->key_weight_velocity[offset]
+                + key_weight_gradient[offset] + weight_decay * key_weight[offset];
+            layer->value_weight_velocity[offset] =
+                momentum * layer->value_weight_velocity[offset]
+                + value_weight_gradient[offset] + weight_decay * value_weight[offset];
+            layer->output_weight_velocity[offset] =
+                momentum * layer->output_weight_velocity[offset]
+                + output_weight_gradient[offset] + weight_decay * output_weight[offset];
+            query_weight[offset] -= learning_rate * layer->query_weight_velocity[offset];
+            key_weight[offset] -= learning_rate * layer->key_weight_velocity[offset];
+            value_weight[offset] -= learning_rate * layer->value_weight_velocity[offset];
+            output_weight[offset] -= learning_rate * layer->output_weight_velocity[offset];
         }
-        query_bias[input_column] -= learning_rate * query_bias_gradient[input_column];
-        key_bias[input_column] -= learning_rate * key_bias_gradient[input_column];
-        value_bias[input_column] -= learning_rate * value_bias_gradient[input_column];
-        output_bias[input_column] -= learning_rate * output_bias_gradient[input_column];
+        layer->query_bias_velocity[input_column] =
+            momentum * layer->query_bias_velocity[input_column]
+            + query_bias_gradient[input_column] + weight_decay * query_bias[input_column];
+        layer->key_bias_velocity[input_column] =
+            momentum * layer->key_bias_velocity[input_column]
+            + key_bias_gradient[input_column] + weight_decay * key_bias[input_column];
+        layer->value_bias_velocity[input_column] =
+            momentum * layer->value_bias_velocity[input_column]
+            + value_bias_gradient[input_column] + weight_decay * value_bias[input_column];
+        layer->output_bias_velocity[input_column] =
+            momentum * layer->output_bias_velocity[input_column]
+            + output_bias_gradient[input_column] + weight_decay * output_bias[input_column];
+        query_bias[input_column] -= learning_rate * layer->query_bias_velocity[input_column];
+        key_bias[input_column] -= learning_rate * layer->key_bias_velocity[input_column];
+        value_bias[input_column] -= learning_rate * layer->value_bias_velocity[input_column];
+        output_bias[input_column] -= learning_rate * layer->output_bias_velocity[input_column];
     }
     profiler_add_scoped(PROF_BWD_MHA_UPDATE, profiler_now() - section_start);
 

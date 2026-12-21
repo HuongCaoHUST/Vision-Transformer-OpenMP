@@ -13,6 +13,7 @@
 
 #include "cifar10_dataset.hpp"
 #include "cross_entropy.h"
+#include "optimizer.hpp"
 #include "profiler.h"
 #include "resource_monitor.h"
 #include "tensor.h"
@@ -340,12 +341,29 @@ static void write_metrics_csv(
     fflush(file);
 }
 
+static float schedule_lr(float base, size_t epoch, size_t epochs, size_t warmup)
+{
+    if (epochs <= 1) {
+        return base;
+    }
+    if (warmup > 0 && epoch < warmup) {
+        return base * (float)(epoch + 1) / (float)warmup;
+    }
+    if (epochs <= warmup + 1) {
+        return base;
+    }
+    const double pi = 3.14159265358979323846;
+    const double t = (double)(epoch - warmup) / (double)(epochs - warmup - 1);
+    return (float)(0.5 * base * (1.0 + cos(pi * t)));
+}
+
 int main(int argc, char **argv)
 {
     const size_t epochs = argc > 1 ? strtoul(argv[1], nullptr, 10) : 1;
     const size_t max_samples = argc > 2 ? strtoul(argv[2], nullptr, 10) : 100;
     const char *weights_path = argc > 3 ? argv[3] : nullptr;
-    const float learning_rate = 0.001f;
+    const float base_learning_rate = 0.001f;
+    const OptimizerConfig opt_cfg = optimizer_config_from_env();
     const char *augment_env = getenv("DATA_AUGMENT");
     const bool data_augment = augment_env != nullptr
         && (strcmp(augment_env, "1") == 0 || strcmp(augment_env, "on") == 0
@@ -381,7 +399,10 @@ int main(int argc, char **argv)
     cout << "Epochs: " << epochs << '\n';
     cout << "OpenMP max threads: " << omp_get_max_threads() << '\n';
     cout << "Trainable parameters: full ViT (batch size = 1)\n";
-    cout << "Learning rate: " << learning_rate << '\n';
+    cout << "Learning rate: " << base_learning_rate << '\n';
+    cout << "Optimizer: momentum " << opt_cfg.momentum
+         << ", weight decay " << opt_cfg.weight_decay
+         << ", warmup " << opt_cfg.warmup_epochs << " epochs\n";
     if (weights_path != nullptr) {
         cout << "Weights output: " << weights_path << '\n';
     }
@@ -455,6 +476,8 @@ int main(int argc, char **argv)
     profiler_reset();
     for (size_t epoch = 0; epoch < epochs; ++epoch) {
         const double epoch_start = omp_get_wtime();
+        const float epoch_lr = schedule_lr(
+            base_learning_rate, epoch, epochs, (size_t)opt_cfg.warmup_epochs);
         ResourceSnapshot resource_begin;
         ResourceSnapshot resource_end;
         size_t successful_updates = 0;
@@ -484,7 +507,8 @@ int main(int argc, char **argv)
 
             if (!loaded
                 || vision_transformer_train_step(
-                       model, image, label, learning_rate, &loss) != TENSOR_OK) {
+                       model, image, label, epoch_lr, opt_cfg.momentum,
+                       opt_cfg.weight_decay, &loss) != TENSOR_OK) {
                 ++failed_updates;
                 if (batch_log_active) {
                     cout << "Epoch " << (epoch + 1) << '/' << epochs
@@ -512,7 +536,7 @@ int main(int argc, char **argv)
                      << " - avg step loss: "
                      << (epoch_loss_sum
                              / static_cast<double>(successful_updates))
-                     << " - lr: " << learning_rate
+                     << " - lr: " << epoch_lr
                      << " - samples/s: " << setprecision(2)
                      << (elapsed > 0.0
                              ? static_cast<double>(successful_updates) / elapsed
@@ -530,7 +554,7 @@ int main(int argc, char **argv)
                          loss,
                          epoch_loss_sum
                              / static_cast<double>(successful_updates),
-                         learning_rate,
+                         epoch_lr,
                          elapsed > 0.0
                              ? static_cast<double>(successful_updates) / elapsed
                              : 0.0);

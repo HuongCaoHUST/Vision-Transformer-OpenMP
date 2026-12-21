@@ -552,13 +552,15 @@ __global__ void softmax_ce_k(const float *logits, const int *labels,
 
 /* ============================ update ===================================== */
 
-__global__ void sgd_update_k(float *param, const float *grad, float lr, int n)
+__global__ void sgd_update_k(float *param, const float *grad, float *velocity,
+                             float lr, float momentum, float weight_decay, int n)
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) {
         return;
     }
-    param[i] -= lr * grad[i];
+    velocity[i] = momentum * velocity[i] + grad[i] + weight_decay * param[i];
+    param[i] -= lr * velocity[i];
 }
 
 __global__ void add_k(const float *a, const float *b, float *out, int n)
@@ -624,9 +626,12 @@ struct CudaVit {
     CudaLayout layout;
     int batch;
     char error[256];
+    float momentum;
+    float weight_decay;
 
     float *params;
     float *grads;
+    float *velocity;
 
     float *PW, *PB, *CLS, *POS, *CW, *CB;
     float *GPW, *GPB, *GCLS, *GPOS, *GCW, *GCB;
@@ -944,6 +949,10 @@ CudaVit *cuda_vit_create(const VisionTransformer *source, size_t batch_size)
         if (err != cudaSuccess) { cuda_fail(cuda, "grads", err); goto error; }
         err = cudaMemset(cuda->grads, 0, total * sizeof(float));
         if (err != cudaSuccess) { cuda_fail(cuda, "zero grads", err); goto error; }
+        err = cudaMalloc((void **)&cuda->velocity, total * sizeof(float));
+        if (err != cudaSuccess) { cuda_fail(cuda, "velocity", err); goto error; }
+        err = cudaMemset(cuda->velocity, 0, total * sizeof(float));
+        if (err != cudaSuccess) { cuda_fail(cuda, "zero velocity", err); goto error; }
 
         host = (float *)calloc(total, sizeof(float));
         if (host == NULL) { cuda_fail(cuda, "host alloc", cudaSuccess); goto error; }
@@ -1254,7 +1263,8 @@ static int softmax_ce(CudaVit *gpu, int batch)
 static int sgd_update(CudaVit *gpu, float lr)
 {
     LAUNCH_GRID(gpu, "sgd_update", (int)gpu->layout.total, sgd_update_k,
-                gpu->params, gpu->grads, lr, (int)gpu->layout.total);
+                gpu->params, gpu->grads, gpu->velocity, lr,
+                gpu->momentum, gpu->weight_decay, (int)gpu->layout.total);
     return 0;
 }
 
@@ -1633,6 +1643,14 @@ size_t cuda_vit_parameter_count(const CudaVit *cuda)
     return cuda == NULL ? 0 : cuda->layout.total;
 }
 
+void cuda_vit_set_optimizer(CudaVit *cuda, float momentum, float weight_decay)
+{
+    if (cuda != NULL) {
+        cuda->momentum = momentum;
+        cuda->weight_decay = weight_decay;
+    }
+}
+
 void cuda_vit_free(CudaVit *cuda)
 {
     int l;
@@ -1651,6 +1669,7 @@ void cuda_vit_free(CudaVit *cuda)
 
     FREE_P(cuda->params);
     FREE_P(cuda->grads);
+    FREE_P(cuda->velocity);
     FREE_P(cuda->img);
     FREE_P(cuda->labels);
     FREE_P(cuda->logits);

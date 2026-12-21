@@ -44,7 +44,9 @@ Tensor *multi_head_attention_backward(
     MultiHeadAttention *layer,
     const Tensor *input,
     const Tensor *output_gradient,
-    float learning_rate);
+    float learning_rate,
+    float momentum,
+    float weight_decay);
 
 #ifdef __cplusplus
 }

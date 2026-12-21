@@ -187,7 +187,7 @@ int main(int argc, char **argv)
     const TensorStatus loss_status = cross_entropy_loss(
         logits, 0, &loss, &loss_gradient);
     const TensorStatus train_status = vision_transformer_train_step(
-        vit, image_tensor, 0, 0.001f, &train_loss);
+        vit, image_tensor, 0, 0.001f, 0.0f, 0.0f, &train_loss);
     updated_logits = vision_transformer_forward(vit, image_tensor);
     const TensorStatus updated_loss_status = cross_entropy_loss(
         updated_logits, 0, &updated_loss, &updated_gradient);

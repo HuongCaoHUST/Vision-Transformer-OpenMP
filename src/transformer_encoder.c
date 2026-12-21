@@ -158,7 +158,9 @@ Tensor *transformer_encoder_backward(
     TransformerEncoder *block,
     const Tensor *input,
     const Tensor *output_gradient,
-    float learning_rate)
+    float learning_rate,
+    float momentum,
+    float weight_decay)
 {
     Tensor *normalized_input = NULL;
     Tensor *attention_output = NULL;
@@ -213,7 +215,8 @@ Tensor *transformer_encoder_backward(
     /* The forward values are recomputed before any parameter in this block changes. */
     section_start = profiler_now();
     mlp_input_gradient = mlp_backward(
-        block->mlp, normalized_residual, output_gradient, learning_rate);
+        block->mlp, normalized_residual, output_gradient, learning_rate,
+        momentum, weight_decay);
     profiler_add_scoped(PROF_BWD_MLP, profiler_now() - section_start);
     if (mlp_input_gradient == NULL) {
         goto cleanup;
@@ -221,7 +224,8 @@ Tensor *transformer_encoder_backward(
 
     section_start = profiler_now();
     residual_gradient = layer_norm_backward(
-        block->mlp_norm, attention_residual, mlp_input_gradient, learning_rate);
+        block->mlp_norm, attention_residual, mlp_input_gradient, learning_rate,
+        momentum, weight_decay);
     profiler_add_scoped(PROF_BWD_LN2, profiler_now() - section_start);
     if (residual_gradient == NULL) {
         goto cleanup;
@@ -236,7 +240,8 @@ Tensor *transformer_encoder_backward(
 
     section_start = profiler_now();
     attention_input_gradient = multi_head_attention_backward(
-        block->attention, normalized_input, residual_gradient, learning_rate);
+        block->attention, normalized_input, residual_gradient, learning_rate,
+        momentum, weight_decay);
     profiler_add_scoped(PROF_BWD_MHA, profiler_now() - section_start);
     if (attention_input_gradient == NULL) {
         goto cleanup;
@@ -244,7 +249,8 @@ Tensor *transformer_encoder_backward(
 
     section_start = profiler_now();
     input_gradient = layer_norm_backward(
-        block->attention_norm, input, attention_input_gradient, learning_rate);
+        block->attention_norm, input, attention_input_gradient, learning_rate,
+        momentum, weight_decay);
     profiler_add_scoped(PROF_BWD_LN1, profiler_now() - section_start);
     if (input_gradient == NULL) {
         goto cleanup;

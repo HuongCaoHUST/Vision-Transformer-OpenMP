@@ -7,6 +7,7 @@
 struct ClsToken {
     size_t embedding_dimension;
     Tensor *value;
+    float *velocity;
 };
 
 ClsToken *cls_token_create(size_t embedding_dimension)
@@ -25,8 +26,9 @@ ClsToken *cls_token_create(size_t embedding_dimension)
 
     shape[0] = embedding_dimension;
     layer->value = tensor_zeros(shape, 1);
-    if (layer->value == NULL) {
-        free(layer);
+    layer->velocity = (float *)calloc(embedding_dimension, sizeof(float));
+    if (layer->value == NULL || layer->velocity == NULL) {
+        cls_token_free(layer);
         return NULL;
     }
 
@@ -39,6 +41,7 @@ void cls_token_free(ClsToken *layer)
 {
     if (layer != NULL) {
         tensor_free(layer->value);
+        free(layer->velocity);
         free(layer);
     }
 }
@@ -100,7 +103,9 @@ float *cls_token_data_mut(ClsToken *layer)
 Tensor *cls_token_backward(
     ClsToken *layer,
     const Tensor *output_gradient,
-    float learning_rate)
+    float learning_rate,
+    float momentum,
+    float weight_decay)
 {
     const size_t *shape;
     const float *gradient_data;
@@ -134,7 +139,10 @@ Tensor *cls_token_backward(
     gradient_data = tensor_data(output_gradient);
     cls_data = tensor_data_mut(layer->value);
     for (j = 0; j < layer->embedding_dimension; ++j) {
-        cls_data[j] -= learning_rate * gradient_data[j];
+        layer->velocity[j] =
+            momentum * layer->velocity[j] + gradient_data[j]
+            + weight_decay * cls_data[j];
+        cls_data[j] -= learning_rate * layer->velocity[j];
     }
 
     for (i = 0; i < patch_shape[0]; ++i) {

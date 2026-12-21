@@ -9,6 +9,7 @@
 
 #include "cifar10_dataset.hpp"
 #include "cuda_vit.h"
+#include "optimizer.hpp"
 #include "tensor.h"
 #include "training_progress.hpp"
 #include "vision_transformer.h"
@@ -23,13 +24,20 @@ enum class LrDecay { None, Linear, Cosine };
 /* Learning-rate schedule: linear or cosine decay from `base` (epoch 0) to
  * `min_lr` (last epoch). */
 static float schedule_lr(float base, float min_lr, size_t epoch, size_t epochs,
-                         LrDecay decay)
+                         LrDecay decay, size_t warmup)
 {
     if (epochs <= 1) {
         return base;
     }
+    if (warmup > 0 && epoch < warmup) {
+        /* Linear warmup from ~0 up to `base`. */
+        return base * (float)(epoch + 1) / (float)warmup;
+    }
+    if (epochs <= warmup + 1) {
+        return base;
+    }
     const double pi = 3.14159265358979323846;
-    const double t = (double)epoch / (double)(epochs - 1); /* 0 .. 1 */
+    const double t = (double)(epoch - warmup) / (double)(epochs - warmup - 1);
     switch (decay) {
         case LrDecay::Linear:
             return base + (min_lr - base) * (float)t;
@@ -214,6 +222,8 @@ int main(int argc, char **argv)
         && (strcmp(augment_env, "1") == 0 || strcmp(augment_env, "on") == 0
             || strcmp(augment_env, "true") == 0);
 
+    const OptimizerConfig opt_cfg = optimizer_config_from_env();
+
     if (epochs == 0 || batch_size == 0) {
         fprintf(stderr, "epochs and batch_size must be > 0\n");
         return EXIT_FAILURE;
@@ -243,6 +253,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "Unable to create CUDA ViT backend (is an NVIDIA GPU + CUDA driver available?)\n");
         return EXIT_FAILURE;
     }
+    cuda_vit_set_optimizer(gpu, opt_cfg.momentum, opt_cfg.weight_decay);
 
     printf("Training samples: %zu\n", train_ds.size());
     printf("Evaluation samples: %zu\n", test_ds.size());
@@ -256,6 +267,8 @@ int main(int argc, char **argv)
     }
     printf("\n");
     printf("Parameters: %zu\n", cuda_vit_parameter_count(gpu));
+    printf("Optimizer: momentum %.2f, weight decay %.4f, warmup %d epochs\n",
+           opt_cfg.momentum, opt_cfg.weight_decay, opt_cfg.warmup_epochs);
 
     const bool progress_enabled = TrainingProgressBar::enabled_from_env();
     if (progress_enabled) {
@@ -269,7 +282,8 @@ int main(int argc, char **argv)
 
     for (size_t epoch = 0; epoch < epochs; ++epoch) {
         const double t0 = omp_get_wtime();
-        const float epoch_lr = schedule_lr(lr, lr_min, epoch, epochs, lr_decay);
+        const float epoch_lr = schedule_lr(lr, lr_min, epoch, epochs, lr_decay,
+                                           (size_t)opt_cfg.warmup_epochs);
         train_ds.shuffle((uint32_t)(epoch + 1));
 
         double loss_sum = 0.0;

@@ -31,6 +31,9 @@ typedef struct GpuVit GpuVit;
  * of samples processed per call (>= 1).  Returns NULL on failure. */
 GpuVit *gpu_vit_create(const VisionTransformer *source, size_t batch_size);
 
+/* Set SGD momentum and weight-decay coefficients (0 = plain SGD). */
+void gpu_vit_set_optimizer(GpuVit *gpu, float momentum, float weight_decay);
+
 void gpu_vit_free(GpuVit *gpu);
 
 /* Forward-only over `count` images (count <= batch_size).  Writes logits
