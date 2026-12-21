@@ -126,8 +126,8 @@ python3 scripts/train_tui.py
 ```
 
 TUI dùng **một cửa sổ main chia đôi thành 2 form con**:
-- **nửa trên** (`ConfigPanel`): cấu hình backend (CPU/OpenCL/CUDA), checkbox lựa chọn xếp ngang và các trường tham số chia cột;
-- **nửa dưới** (`TrainPanel`): nút **Train / Dừng / Thoát**, **thanh tiến độ** theo vòng train/eval và bảng **Precision / Recall / Accuracy (và loss) theo epoch** cho cả train lẫn test, cập nhật real-time.
+- **nửa trên** chia 2/3 – 1/3: bên trái (`ConfigPanel`) là cấu hình backend (CPU/OpenCL/CUDA), checkbox lựa chọn xếp ngang và các trường tham số chia cột; bên phải (`DevicePanel`) hiển thị thông tin máy hiện tại (CPU, số core, RAM, GPU, OpenCL/CUDA, OS);
+- **nửa dưới** (`TrainPanel`): nút **Train / Stop / Quit**, **thanh tiến độ** theo vòng train/eval và bảng **Precision / Recall / Accuracy (và loss) theo epoch** cho cả train lẫn test, cập nhật real-time.
 
 Bấm **Dừng** để dừng giữa chừng hoặc **Thoát** (`Ctrl-C`/`Ctrl-Q`) để kết thúc. TUI tự bật `PROGRESS_BAR=1` và tắt `BATCH_LOG`/`RESOURCE_REPORT` để terminal gọn.
 

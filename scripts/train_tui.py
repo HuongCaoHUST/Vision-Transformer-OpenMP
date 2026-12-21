@@ -12,7 +12,9 @@ Requires: pip install npyscreen
 
 import curses
 import os
+import platform
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -33,14 +35,14 @@ from train import build_command, ROOT  # noqa: E402
 #   -> test loss -> test accuracy -> test precision -> test recall
 EPOCH_RE = re.compile(
     r"Epoch\s+(\d+)/(\d+)"
-    r".*?train loss:\s*([0-9.eE+-]+)"
-    r".*?train accuracy:\s*([0-9.]+)%"
-    r".*?train precision:\s*([0-9.]+)%"
-    r".*?train recall:\s*([0-9.]+)%"
-    r".*?test loss:\s*([0-9.eE+-]+)"
-    r".*?test accuracy:\s*([0-9.]+)%"
-    r".*?test precision:\s*([0-9.]+)%"
-    r".*?test recall:\s*([0-9.]+)%"
+    r".*?train loss:\s*([0-9.,eE+-]+)"
+    r".*?train accuracy:\s*([0-9.,]+)%"
+    r".*?train precision:\s*([0-9.,]+)%"
+    r".*?train recall:\s*([0-9.,]+)%"
+    r".*?test loss:\s*([0-9.,eE+-]+)"
+    r".*?test accuracy:\s*([0-9.,]+)%"
+    r".*?test precision:\s*([0-9.,]+)%"
+    r".*?test recall:\s*([0-9.,]+)%"
 )
 
 HEADER = ("{:>5} | {:>9} {:>5} {:>5} | {:>8} {:>5} {:>5} | {:>8} | {:>7}")
@@ -73,6 +75,145 @@ def _to_float(text, default):
         return default
 
 
+def _truncate(text, width):
+    if width <= 0:
+        return ""
+    if len(text) <= width:
+        return text
+    if width <= 3:
+        return text[:width]
+    return text[:width - 3] + "..."
+
+
+def _run_quiet(cmd, timeout=2):
+    try:
+        return subprocess.check_output(
+            cmd, stderr=subprocess.DEVNULL, text=True, timeout=timeout)
+    except Exception:
+        return ""
+
+
+def _detect_cpu():
+    model = platform.processor() or "Unknown"
+    logical = os.cpu_count() or 0
+    cores = set()
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as fh:
+            blocks = fh.read().strip().split("\n\n")
+        for block in blocks:
+            fields = {}
+            for line in block.splitlines():
+                if ":" in line:
+                    key, value = line.split(":", 1)
+                    fields[key.strip()] = value.strip()
+            if "model name" in fields:
+                model = fields["model name"]
+            if "physical id" in fields and "core id" in fields:
+                cores.add((fields["physical id"], fields["core id"]))
+    except OSError:
+        pass
+    physical = len(cores) if cores else logical
+    return model, physical, logical
+
+
+def _memory_info():
+    values = {}
+    try:
+        with open("/proc/meminfo", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if ":" not in line:
+                    continue
+                key, rest = line.split(":", 1)
+                parts = rest.strip().split()
+                if parts:
+                    values[key] = int(parts[0])
+    except (OSError, ValueError):
+        return 0, 0
+    total = values.get("MemTotal", 0)
+    available = values.get("MemAvailable")
+    if available is None:
+        available = (values.get("MemFree", 0) + values.get("Buffers", 0)
+                     + values.get("Cached", 0))
+    return total, max(0, total - available)
+
+
+def _gpu_names():
+    gpus = []
+    lspci = shutil.which("lspci")
+    if lspci:
+        out = _run_quiet([lspci])
+        for line in out.splitlines():
+            lower = line.lower()
+            if any(key in lower for key in (
+                    "vga compatible controller", "3d controller",
+                    "display controller")):
+                desc = line.split(": ", 1)[-1].strip()
+                desc = re.sub(r"\s*\(rev [^)]*\)\s*$", "", desc)
+                if desc and desc not in gpus:
+                    gpus.append(desc)
+    if not gpus and shutil.which("nvidia-smi"):
+        out = _run_quiet(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], 3)
+        for line in out.splitlines():
+            name = line.strip()
+            if name and name not in gpus:
+                gpus.append(name)
+    return gpus
+
+
+def _has_opencl():
+    try:
+        if os.listdir("/etc/OpenCL/vendors"):
+            return True
+    except OSError:
+        pass
+    for path in (
+            "/usr/lib/x86_64-linux-gnu/libOpenCL.so.1",
+            "/usr/lib/x86_64-linux-gnu/libOpenCL.so",
+            "/usr/lib/aarch64-linux-gnu/libOpenCL.so.1"):
+        if os.path.exists(path):
+            return True
+    return shutil.which("clinfo") is not None
+
+
+def collect_device_info():
+    cpu_model, physical, logical = _detect_cpu()
+    total_kb, used_kb = _memory_info()
+    gpus = _gpu_names()
+    try:
+        load1 = os.getloadavg()[0]
+    except (AttributeError, OSError):
+        load1 = 0.0
+
+    info = [("CPU", cpu_model)]
+    info.append(("Cores", f"{physical}P/{logical}L  load {load1:.1f}"))
+    if total_kb > 0:
+        total_gb = total_kb / (1024.0 * 1024.0)
+        used_gb = used_kb / (1024.0 * 1024.0)
+        info.append(("RAM", f"{used_gb:.1f}/{total_gb:.1f}G "
+                            f"{100.0 * used_kb / total_kb:.0f}%"))
+    else:
+        info.append(("RAM", "n/a"))
+
+    if gpus:
+        for name in gpus[:2]:
+            info.append(("GPU", name))
+        if len(gpus) > 2:
+            info.append(("GPU", f"+{len(gpus) - 2} more"))
+    else:
+        info.append(("GPU", "none detected"))
+
+    has_cuda = (shutil.which("nvidia-smi") is not None
+                or os.path.exists("/dev/nvidia0"))
+    info.append(("OpenCL", f"yes  CUDA {'yes' if has_cuda else 'no'}"))
+    info.append(("OS", f"{platform.system()} {platform.release()}"))
+    return info
+
+
+def _parse_number(text):
+    return float(text.replace(",", "."))
+
+
 def parse_epoch(line):
     m = EPOCH_RE.search(line)
     if not m:
@@ -80,14 +221,14 @@ def parse_epoch(line):
     return {
         "epoch": int(m.group(1)),
         "epochs": int(m.group(2)),
-        "train_loss": float(m.group(3)),
-        "train_acc": float(m.group(4)),
-        "train_prec": float(m.group(5)),
-        "train_rec": float(m.group(6)),
-        "test_loss": float(m.group(7)),
-        "test_acc": float(m.group(8)),
-        "test_prec": float(m.group(9)),
-        "test_rec": float(m.group(10)),
+        "train_loss": _parse_number(m.group(3)),
+        "train_acc": _parse_number(m.group(4)),
+        "train_prec": _parse_number(m.group(5)),
+        "train_rec": _parse_number(m.group(6)),
+        "test_loss": _parse_number(m.group(7)),
+        "test_acc": _parse_number(m.group(8)),
+        "test_prec": _parse_number(m.group(9)),
+        "test_rec": _parse_number(m.group(10)),
     }
 
 
@@ -194,14 +335,20 @@ class ConfigPanel:
         form = self.form
         inner_x = self.inner_x
         inner_w = self.inner_w
-        gap = 2
-        col_w = (inner_w - 2 * gap) // 3
-        col_x = [
-            inner_x,
-            inner_x + col_w + gap,
-            inner_x + 2 * (col_w + gap),
-        ]
         base = self.top + 1
+        narrow = inner_w < 68
+        gap = 2
+
+        if narrow:
+            col_w = (inner_w - gap) // 2
+            col_x = [inner_x, inner_x + col_w + gap]
+        else:
+            col_w = (inner_w - 2 * gap) // 3
+            col_x = [
+                inner_x,
+                inner_x + col_w + gap,
+                inner_x + 2 * (col_w + gap),
+            ]
 
         def field(row, col, name, value, width=None):
             relx = col_x[col]
@@ -209,13 +356,13 @@ class ConfigPanel:
             return form.add(
                 npyscreen.TitleText, name=name, value=value,
                 rely=row, relx=relx,
-                max_width=min(width or col_w, available),
+                max_width=min(width or col_w, available, inner_w),
                 begin_entry_at=10, use_two_lines=False)
 
         self.backend = form.add(
             HorizontalSelectOne, name="Backend",
-            values=["GPU OpenCL", "CPU OpenMP", "GPU CUDA"],
-            value=0, label_width=11,
+            values=["OpenCL", "CPU", "CUDA"],
+            value=0, label_width=9,
             rely=base, relx=inner_x,
             max_width=min(inner_w, form.widget_useable_space(base, inner_x)[1]),
             max_height=1)
@@ -223,26 +370,38 @@ class ConfigPanel:
         self.decay = form.add(
             HorizontalSelectOne, name="LR decay",
             values=["none", "linear", "cosine"],
-            value=0, label_width=11,
+            value=0, label_width=9,
             rely=base + 1, relx=inner_x,
             max_width=min(inner_w,
                           form.widget_useable_space(base + 1, inner_x)[1]),
             max_height=1)
 
-        self.epochs = field(base + 2, 0, "Epochs", "60")
-        self.samples = field(base + 2, 1, "Samples", "0")
-        self.batch = field(base + 2, 2, "Batch", "32")
+        if narrow:
+            self.epochs = field(base + 2, 0, "Epochs", "60")
+            self.samples = field(base + 2, 1, "Samples", "0")
+            self.batch = field(base + 3, 0, "Batch", "32")
+            self.lr = field(base + 3, 1, "LR", "0.032")
+            self.lr_min = field(base + 4, 0, "LR min", "0")
+            self.threads = field(base + 4, 1, "Threads", "8")
+            weights_row = base + 5
+            hint_row = base + 6
+        else:
+            self.epochs = field(base + 2, 0, "Epochs", "60")
+            self.samples = field(base + 2, 1, "Samples", "0")
+            self.batch = field(base + 2, 2, "Batch", "32")
+            self.lr = field(base + 3, 0, "LR", "0.032")
+            self.lr_min = field(base + 3, 1, "LR min", "0")
+            self.threads = field(base + 3, 2, "Threads", "8")
+            weights_row = base + 4
+            hint_row = base + 6
 
-        self.lr = field(base + 3, 0, "LR", "0.032")
-        self.lr_min = field(base + 3, 1, "LR min", "0")
-        self.threads = field(base + 3, 2, "Threads", "8")
+        self.weights = field(weights_row, 0, "Weights", "", width=inner_w)
 
-        self.weights = field(base + 4, 0, "Weights", "", width=inner_w)
-
-        hint_row = base + 5
+        hint = ("Samples=0: all | LR*: GPU/CUDA" if narrow else
+                "Samples=0: all | LR/LR decay/LR min/Batch: GPU/CUDA")
         form.add(
             npyscreen.FixedText,
-            value="  Samples=0: all | LR/LR decay/LR min/Batch: GPU/CUDA",
+            value="  " + hint,
             color="LABEL", editable=False,
             rely=hint_row, relx=inner_x,
             max_width=min(inner_w,
@@ -288,6 +447,7 @@ class TrainPanel:
         self.done = False
         self.exit_code = 0
         self.error = None
+        self.stderr_tail = ""
         self._rows_shown = -1
         self._progress_shown = None
         self._final_shown = False
@@ -367,6 +527,7 @@ class TrainPanel:
             self.done = False
             self.exit_code = 0
             self.error = None
+            self.stderr_tail = ""
         self.proc = None
         self._rows_shown = -1
         self._progress_shown = None
@@ -386,42 +547,68 @@ class TrainPanel:
         env["PROGRESS_BAR"] = "1"
         env["BATCH_LOG"] = "0"
         env["RESOURCE_REPORT"] = "0"
+        env["LC_NUMERIC"] = "C"
+        if "LC_ALL" in env:
+            env["LC_ALL"] = "C"
         try:
-            self.proc = subprocess.Popen(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, bufsize=1, errors="replace", cwd=ROOT, env=env)
-        except OSError as exc:
-            with self.lock:
-                self.error = str(exc)
-                self.done = True
-            return
+            try:
+                self.proc = subprocess.Popen(
+                    cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, bufsize=1, errors="replace", cwd=ROOT, env=env)
+            except OSError as exc:
+                with self.lock:
+                    self.error = str(exc)
+                return
 
-        out_thread = threading.Thread(target=self._read_stdout, daemon=True)
-        err_thread = threading.Thread(target=self._read_stderr, daemon=True)
-        out_thread.start()
-        err_thread.start()
-        out_thread.join()
-        err_thread.join()
-        self.proc.wait()
-        with self.lock:
-            self.exit_code = self.proc.returncode
-            self.done = True
+            out_thread = threading.Thread(
+                target=self._read_stdout, daemon=True)
+            err_thread = threading.Thread(
+                target=self._read_stderr, daemon=True)
+            out_thread.start()
+            err_thread.start()
+            out_thread.join()
+            err_thread.join()
+            self.proc.wait()
+            with self.lock:
+                self.exit_code = self.proc.returncode
+        except Exception as exc:
+            with self.lock:
+                if self.error is None:
+                    self.error = str(exc)
+        finally:
+            with self.lock:
+                self.done = True
 
     def _read_stdout(self):
-        for line in self.proc.stdout:
-            row = parse_epoch(line)
-            if row is not None:
-                with self.lock:
-                    self.rows.append(row)
+        try:
+            for line in self.proc.stdout:
+                row = parse_epoch(line)
+                if row is not None:
+                    with self.lock:
+                        self.rows.append(row)
+        except Exception as exc:
+            with self.lock:
+                if self.error is None:
+                    self.error = str(exc)
 
     def _read_stderr(self):
         # indicators repaints with '\r'; universal newlines split each repaint
         # into one line, which we parse to update the status.
-        for line in self.proc.stderr:
-            prog = parse_progress(line)
-            if prog is not None:
-                with self.lock:
-                    self.progress = prog
+        try:
+            for line in self.proc.stderr:
+                prog = parse_progress(line)
+                if prog is not None:
+                    with self.lock:
+                        self.progress = prog
+                    continue
+                text = ANSI_RE.sub("", line).strip()
+                if text:
+                    with self.lock:
+                        self.stderr_tail = text
+        except Exception as exc:
+            with self.lock:
+                if self.error is None:
+                    self.error = str(exc)
 
     def _terminate(self):
         proc = self.proc
@@ -478,12 +665,54 @@ class TrainPanel:
             self.form.display()
         elif done and not self._final_shown:
             self._final_shown = True
-            self._set_status(f"Done (exit {code}) — press Train to rerun")
+            with self.lock:
+                tail = self.stderr_tail
+            if code != 0:
+                message = f"ERROR (exit {code})"
+                if tail:
+                    message += f": {tail}"
+                self._set_status(message)
+            else:
+                self._set_status(f"Done (exit {code}) — press Train to rerun")
             self.form.display()
 
 
+class DevicePanel:
+    """Embedded device information form on the right of the top row."""
+
+    def __init__(self, form, top, bottom, inner_x, inner_w):
+        self.form = form
+        self.top = top
+        self.bottom = bottom
+        self.inner_x = inner_x
+        self.inner_w = inner_w
+
+    def create(self):
+        form = self.form
+        items = collect_device_info()
+        rows = max(1, self.bottom - self.top - 1)
+        label_w = 7
+        value_x = self.inner_x + label_w
+        value_w = max(1, self.inner_w - label_w)
+        for index in range(rows):
+            row = self.top + 1 + index
+            label, value = (items[index] if index < len(items) else ("", ""))
+            label_avail = form.widget_useable_space(row, self.inner_x)[1]
+            value_avail = form.widget_useable_space(row, value_x)[1]
+            form.add(
+                npyscreen.FixedText, value=label.ljust(label_w)[:label_w],
+                color="LABEL", editable=False,
+                rely=row, relx=self.inner_x,
+                max_width=min(label_w, label_avail))
+            form.add(
+                npyscreen.FixedText, value=_truncate(value, value_w),
+                color="DEFAULT", editable=False,
+                rely=row, relx=value_x,
+                max_width=min(value_w, value_avail))
+
+
 class TrainerForm(npyscreen.FormBaseNew):
-    """Main window containing two embedded forms: ConfigPanel + TrainPanel."""
+    """Main window with ConfigPanel + DevicePanel (top) and TrainPanel (bottom)."""
 
     def create(self):
         self.keypress_timeout = 2  # 0.2s for smooth monitor updates
@@ -493,19 +722,40 @@ class TrainerForm(npyscreen.FormBaseNew):
         rows = max(self.lines, 24)
         cols = max(self.columns, 80)
 
-        inner_x = 3
-        inner_w = cols - 6
+        box_left = 1
+        box_right = cols - 2
+        inner_x = box_left + 2
+        inner_w = box_right - box_left - 3
+
+        # Top row: CONFIG takes 2/3, DEVICE INFO takes 1/3.
+        total_w = box_right - box_left + 1
+        gap = 1
+        config_w = (total_w - gap) * 2 // 3
+        self.box_left = box_left
+        self.box_right = box_right
+        self.config_left = box_left
+        self.config_right = box_left + config_w - 1
+        self.device_left = self.config_right + gap + 1
+        self.device_right = box_right
+
+        config_inner_x = self.config_left + 2
+        config_inner_w = self.config_right - self.config_left - 3
+        device_inner_x = self.device_left + 2
+        device_inner_w = self.device_right - self.device_left - 3
 
         self.config_top = 1
-        self.config_bottom = self.config_top + 7
+        self.config_bottom = self.config_top + 8
         self.train_top = self.config_bottom + 1
         self.train_bottom = rows - 2
-        self.box_left = 1
-        self.box_right = cols - 2
 
         self.config_panel = ConfigPanel(
-            self, self.config_top, inner_x, inner_w)
+            self, self.config_top, config_inner_x, config_inner_w)
         self.config_panel.create()
+
+        self.device_panel = DevicePanel(
+            self, self.config_top, self.config_bottom,
+            device_inner_x, device_inner_w)
+        self.device_panel.create()
 
         self.train_panel = TrainPanel(
             self, self.config_panel, self.train_top, inner_x, inner_w)
@@ -541,9 +791,13 @@ class TrainerForm(npyscreen.FormBaseNew):
     def draw_form(self):
         super().draw_form()
         self._draw_box(
-            self.config_top, self.box_left,
-            self.config_bottom, self.box_right,
-            "CONFIG — ←→: change option | Tab/↑↓: move field")
+            self.config_top, self.config_left,
+            self.config_bottom, self.config_right,
+            "CONFIG — ←→ change | Tab/↑↓ move")
+        self._draw_box(
+            self.config_top, self.device_left,
+            self.config_bottom, self.device_right,
+            "DEVICE INFO")
         self._draw_box(
             self.train_top, self.box_left,
             self.train_bottom, self.box_right,

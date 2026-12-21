@@ -588,7 +588,7 @@ int main(int argc, char **argv)
              << (update_seconds > 0.0
                      ? static_cast<double>(successful_updates) / update_seconds
                      : 0.0)
-             << '\n';
+             << '\n' << flush;
 
         write_metrics_csv(metrics_csv, epoch + 1, epochs, requested_threads,
                           train_metrics, test_metrics, train_result,

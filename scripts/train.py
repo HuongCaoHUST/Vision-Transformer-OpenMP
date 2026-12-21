@@ -29,6 +29,11 @@ BUILD_HINTS = {
 def build_command(backend, epochs, samples, batch, weights, lr, decay, lr_min, threads):
     """Return (cmd, env, note)."""
     env = dict(os.environ)
+    # indicators calls setlocale(LC_ALL, ""), so force "C" numeric formatting;
+    # otherwise trainers may print decimal commas ("7,378") that break parsing.
+    env["LC_NUMERIC"] = "C"
+    if "LC_ALL" in env:
+        env["LC_ALL"] = "C"
 
     if backend == "cpu":
         cmd = [BINARIES["cpu"], str(epochs), str(samples)]
