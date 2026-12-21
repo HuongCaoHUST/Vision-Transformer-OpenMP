@@ -18,6 +18,7 @@
 #include "tensor.h"
 #include "training_progress.hpp"
 #include "vision_transformer.h"
+#include "vit_model.hpp"
 
 using namespace std;
 
@@ -363,12 +364,18 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    model = vision_transformer_create(32, 32, 8, 3, 64, 4, 256, 2, 10);
+    const VitModelConfig model_cfg = vit_model_config();
+    model = vision_transformer_create(32, 32, 8, 3, model_cfg.embed_dim,
+                                      model_cfg.heads, model_cfg.mlp_hidden,
+                                      model_cfg.blocks, 10);
     if (model == nullptr) {
         cerr << "Unable to create Vision Transformer\n";
         return EXIT_FAILURE;
     }
 
+    cout << "Model: embed " << model_cfg.embed_dim << ", heads "
+         << model_cfg.heads << ", MLP " << model_cfg.mlp_hidden << ", blocks "
+         << model_cfg.blocks << '\n';
     cout << "Training samples: " << train_dataset.size() << '\n';
     cout << "Evaluation samples: " << test_dataset.size() << '\n';
     cout << "Epochs: " << epochs << '\n';

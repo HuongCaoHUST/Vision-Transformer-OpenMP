@@ -162,7 +162,7 @@ $(CUDA_OBJECT): src/cuda_vit.cu include/cuda_vit.h include/vision_transformer.h 
 	fi
 	$(NVCC) $(NVCCFLAGS) -Iinclude -c $< -o $@
 
-build/train_cifar10_cuda.o: train_cifar10_cuda.cpp include/cuda_vit.h include/training_progress.hpp
+build/train_cifar10_cuda.o: train_cifar10_cuda.cpp include/cuda_vit.h include/training_progress.hpp include/vit_model.hpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Iinclude -I$(INDICATORS_INCLUDE) -c $< -o $@
 

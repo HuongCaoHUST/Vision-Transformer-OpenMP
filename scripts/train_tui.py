@@ -355,6 +355,7 @@ class ConfigPanel:
         self.inner_x = inner_x
         self.inner_w = inner_w
         self.backend = None
+        self.model = None
         self.decay = None
         self.epochs = None
         self.samples = None
@@ -401,33 +402,42 @@ class ConfigPanel:
             max_width=min(inner_w, form.widget_useable_space(base, inner_x)[1]),
             max_height=1)
 
-        self.decay = form.add(
-            HorizontalSelectOne, name="LR decay",
-            values=["none", "linear", "cosine"],
+        self.model = form.add(
+            HorizontalSelectOne, name="Model",
+            values=["Tiny 64/2", "Small 128/4", "Base 192/6"],
             value=0, label_width=9,
             rely=base + 1, relx=inner_x,
             max_width=min(inner_w,
                           form.widget_useable_space(base + 1, inner_x)[1]),
             max_height=1)
 
+        self.decay = form.add(
+            HorizontalSelectOne, name="LR decay",
+            values=["none", "linear", "cosine"],
+            value=0, label_width=9,
+            rely=base + 2, relx=inner_x,
+            max_width=min(inner_w,
+                          form.widget_useable_space(base + 2, inner_x)[1]),
+            max_height=1)
+
         if narrow:
-            self.epochs = field(base + 2, 0, "Epochs", "60")
-            self.samples = field(base + 2, 1, "Samples", "0")
-            self.batch = field(base + 3, 0, "Batch", "32")
-            self.lr = field(base + 3, 1, "LR", "0.032")
-            self.lr_min = field(base + 4, 0, "LR min", "0")
-            self.threads = field(base + 4, 1, "Threads", "8")
-            weights_row = base + 5
-            hint_row = base + 6
+            self.epochs = field(base + 3, 0, "Epochs", "60")
+            self.samples = field(base + 3, 1, "Samples", "0")
+            self.batch = field(base + 4, 0, "Batch", "32")
+            self.lr = field(base + 4, 1, "LR", "0.032")
+            self.lr_min = field(base + 5, 0, "LR min", "0")
+            self.threads = field(base + 5, 1, "Threads", "8")
+            weights_row = base + 6
+            hint_row = base + 7
         else:
-            self.epochs = field(base + 2, 0, "Epochs", "60")
-            self.samples = field(base + 2, 1, "Samples", "0")
-            self.batch = field(base + 2, 2, "Batch", "32")
-            self.lr = field(base + 3, 0, "LR", "0.032")
-            self.lr_min = field(base + 3, 1, "LR min", "0")
-            self.threads = field(base + 3, 2, "Threads", "8")
-            weights_row = base + 4
-            hint_row = base + 6
+            self.epochs = field(base + 3, 0, "Epochs", "60")
+            self.samples = field(base + 3, 1, "Samples", "0")
+            self.batch = field(base + 3, 2, "Batch", "32")
+            self.lr = field(base + 4, 0, "LR", "0.032")
+            self.lr_min = field(base + 4, 1, "LR min", "0")
+            self.threads = field(base + 4, 2, "Threads", "8")
+            weights_row = base + 5
+            hint_row = base + 7
 
         if narrow:
             self.weights = field(weights_row, 0, "Weights", "", width=col_w)
@@ -467,6 +477,7 @@ class ConfigPanel:
             "lr_min": _to_float(self.lr_min.value, 0.0),
             "threads": _to_int(self.threads.value, 8),
             "augment": bool(self.augment.value),
+            "model": ["tiny", "small", "base"][self.model.value],
         }
 
 
@@ -579,6 +590,8 @@ class TrainPanel:
 
         # Data augmentation toggle (applies to all backends).
         env["DATA_AUGMENT"] = "1" if p["augment"] else "0"
+        # Model architecture selection.
+        env["MODEL"] = p["model"]
 
         with self.lock:
             self.rows = []
@@ -834,7 +847,7 @@ class TrainerForm(npyscreen.FormBaseNew):
         self.device_inner_w = self.device_right - self.device_left - 3
 
         self.config_top = 1
-        self.config_bottom = self.config_top + 8
+        self.config_bottom = self.config_top + 9
         self.train_top = self.config_bottom + 1
         self.train_bottom = rows - 2
 
@@ -844,6 +857,7 @@ class TrainerForm(npyscreen.FormBaseNew):
         tp = self.train_panel
         return {
             "backend": cp.backend.value,
+            "model": cp.model.value,
             "decay": cp.decay.value,
             "epochs": cp.epochs.value,
             "samples": cp.samples.value,
@@ -861,6 +875,7 @@ class TrainerForm(npyscreen.FormBaseNew):
     def _restore_ui_state(self, state):
         cp = self.config_panel
         cp.backend.value = state["backend"]
+        cp.model.value = state["model"]
         cp.decay.value = state["decay"]
         cp.epochs.value = state["epochs"]
         cp.samples.value = state["samples"]

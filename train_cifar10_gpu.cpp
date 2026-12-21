@@ -12,6 +12,7 @@
 #include "tensor.h"
 #include "training_progress.hpp"
 #include "vision_transformer.h"
+#include "vit_model.hpp"
 
 using namespace std;
 
@@ -216,11 +217,17 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    VisionTransformer *model = vision_transformer_create(32, 32, 8, 3, 64, 4, 256, 2, 10);
+    const VitModelConfig model_cfg = vit_model_config();
+    VisionTransformer *model = vision_transformer_create(
+        32, 32, 8, 3, model_cfg.embed_dim, model_cfg.heads,
+        model_cfg.mlp_hidden, model_cfg.blocks, 10);
     if (model == nullptr) {
         fprintf(stderr, "Unable to create ViT\n");
         return EXIT_FAILURE;
     }
+    printf("Model: embed %zu, heads %zu, MLP %zu, blocks %zu\n",
+           model_cfg.embed_dim, model_cfg.heads,
+           model_cfg.mlp_hidden, model_cfg.blocks);
 
     GpuVit *gpu = gpu_vit_create(model, batch_size);
     if (gpu == nullptr) {
