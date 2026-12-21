@@ -13,10 +13,10 @@
 <!-- F_image -->
 <g id="node1" class="node">
 <title>F_image</title>
-<path fill="#ddebf7" stroke="#2f5597" stroke-width="1.2" d="M188,-762C188,-762 128,-762 128,-762 122,-762 116,-756 116,-750 116,-750 116,-728 116,-728 116,-722 122,-716 128,-716 128,-716 188,-716 188,-716 194,-716 200,-722 200,-728 200,-728 200,-750 200,-750 200,-756 194,-762 188,-762"/>
-<text text-anchor="middle" x="158" y="-748.6" font-family="DejaVu Sans" font-size="10.50">image</text>
+<path fill="#ddebf7" stroke="#2f5597" stroke-width="1.2" d="M205,-762C205,-762 111,-762 111,-762 105,-762 99,-756 99,-750 99,-750 99,-728 99,-728 99,-722 105,-716 111,-716 111,-716 205,-716 205,-716 211,-716 217,-722 217,-728 217,-728 217,-750 217,-750 217,-756 211,-762 205,-762"/>
+<text text-anchor="middle" x="158" y="-748.6" font-family="DejaVu Sans" font-size="10.50">image RGB</text>
 <text text-anchor="middle" x="158" y="-736.6" font-family="DejaVu Sans" font-size="10.50">[32, 32, 3]</text>
-<text text-anchor="middle" x="158" y="-724.6" font-family="DejaVu Sans" font-size="10.50">(pixel / 255)</text>
+<text text-anchor="middle" x="158" y="-724.6" font-family="DejaVu Sans" font-size="10.50">(x/255 &#45; mean)/std</text>
 </g>
 <!-- F_patch -->
 <g id="node2" class="node">

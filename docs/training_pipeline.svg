@@ -34,11 +34,11 @@
 <!-- loader -->
 <g id="node3" class="node">
 <title>loader</title>
-<path fill="#eaf1fb" stroke="#5b7db1" stroke-width="1.2" d="M293.5,-995.75C293.5,-995.75 88.5,-995.75 88.5,-995.75 82.5,-995.75 76.5,-989.75 76.5,-983.75 76.5,-983.75 76.5,-949.75 76.5,-949.75 76.5,-943.75 82.5,-937.75 88.5,-937.75 88.5,-937.75 293.5,-937.75 293.5,-937.75 299.5,-937.75 305.5,-943.75 305.5,-949.75 305.5,-949.75 305.5,-983.75 305.5,-983.75 305.5,-989.75 299.5,-995.75 293.5,-995.75"/>
+<path fill="#eaf1fb" stroke="#5b7db1" stroke-width="1.2" d="M303.5,-995.75C303.5,-995.75 78.5,-995.75 78.5,-995.75 72.5,-995.75 66.5,-989.75 66.5,-983.75 66.5,-983.75 66.5,-949.75 66.5,-949.75 66.5,-943.75 72.5,-937.75 78.5,-937.75 78.5,-937.75 303.5,-937.75 303.5,-937.75 309.5,-937.75 315.5,-943.75 315.5,-949.75 315.5,-949.75 315.5,-983.75 315.5,-983.75 315.5,-989.75 309.5,-995.75 303.5,-995.75"/>
 <text text-anchor="middle" x="191" y="-981.95" font-family="DejaVu Sans" font-size="11.00">Cifar10Dataset</text>
 <text text-anchor="middle" x="191" y="-969.95" font-family="DejaVu Sans" font-size="11.00">&#45; gom ảnh theo tên class &#45;&gt; label 0..9</text>
 <text text-anchor="middle" x="191" y="-957.95" font-family="DejaVu Sans" font-size="11.00">&#45; max_samples: giới hạn số ảnh</text>
-<text text-anchor="middle" x="191" y="-945.95" font-family="DejaVu Sans" font-size="11.00">&#45; pixel / 255 &#45;&gt; [0, 1]</text>
+<text text-anchor="middle" x="191" y="-945.95" font-family="DejaVu Sans" font-size="11.00">&#45; BGR&#45;&gt;RGB, /255, (x&#45;mean)/std CIFAR&#45;10</text>
 </g>
 <!-- dataset&#45;&gt;loader -->
 <g id="edge2" class="edge">

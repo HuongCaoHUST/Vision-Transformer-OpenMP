@@ -31,7 +31,7 @@ digraph training_pipeline {
 
     start [label="Start", shape=ellipse, fillcolor="#DDEBF7", color="#2F5597"];
     dataset [label="datasets/cifar10/\n train | test\n PNG 32x32x3", shape=cylinder, fillcolor="#FFF2CC", color="#BF9000"];
-    loader [label="Cifar10Dataset\n- gom ảnh theo tên class -> label 0..9\n- max_samples: giới hạn số ảnh\n- pixel / 255 -> [0, 1]"];
+    loader [label="Cifar10Dataset\n- gom ảnh theo tên class -> label 0..9\n- max_samples: giới hạn số ảnh\n- BGR->RGB, /255, (x-mean)/std CIFAR-10"];
 
     shuffle [label="shuffle(seed = epoch + 1)", fillcolor="#FCE4D6", color="#C55A11"];
     get [label="get(index)\nimage [32,32,3] + label\n(cv::imread)"];

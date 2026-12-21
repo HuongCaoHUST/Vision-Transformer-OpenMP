@@ -111,7 +111,7 @@ $(PATCH_TEST): test_patch_embedding.cpp $(TENSOR_OBJECTS)
 test-patches: $(PATCH_TEST)
 	./$(PATCH_TEST)
 
-build/cifar10_dataset.o: src/cifar10_dataset.cpp include/cifar10_dataset.hpp include/tensor.h
+build/cifar10_dataset.o: src/cifar10_dataset.cpp include/cifar10_dataset.hpp include/tensor.h include/cifar10_preprocess.hpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Iinclude -c $< -o $@
 

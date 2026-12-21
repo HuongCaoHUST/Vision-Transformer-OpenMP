@@ -29,7 +29,7 @@ digraph vit_step {
     ];
 
     /* ---------------- forward column ---------------- */
-    F_image [label="image\n[32, 32, 3]\n(pixel / 255)"];
+    F_image [label="image RGB\n[32, 32, 3]\n(x/255 - mean)/std"];
     F_patch [label="Patch embedding\n8×8, stride 8 -> 16 patches × 64\ntham số: Wp, bp"];
     F_cls [label="Prepend CLS token\n[CLS; patches] = 17 × 64\ntham số: cls"];
     F_pos [label="+ Positional embedding\n17 × 64\ntham số: pos"];

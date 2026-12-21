@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <iostream>
 
+#include "cifar10_preprocess.hpp"
 #include "softmax.h"
 #include "tensor.h"
 #include "vision_transformer.h"
@@ -38,7 +39,7 @@ Tensor *image_to_tensor(const cv::Mat &image)
 
             for (int channel = 0; channel < 3; ++channel) {
                 data[offset + static_cast<size_t>(channel)] =
-                    static_cast<float>(pixel[channel]) / 255.0f;
+                    cifar10_normalize_rgb_channel(pixel.val, channel);
             }
         }
     }

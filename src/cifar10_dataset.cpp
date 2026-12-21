@@ -6,6 +6,7 @@
 
 #include <opencv2/opencv.hpp>
 
+#include "cifar10_preprocess.hpp"
 #include "tensor.h"
 
 namespace fs = std::filesystem;
@@ -103,7 +104,7 @@ bool Cifar10Dataset::get(
 
             for (int channel = 0; channel < 3; ++channel) {
                 data[offset + static_cast<std::size_t>(channel)] =
-                    static_cast<float>(pixel[channel]) / 255.0f;
+                    cifar10_normalize_rgb_channel(pixel.val, channel);
             }
         }
     }
