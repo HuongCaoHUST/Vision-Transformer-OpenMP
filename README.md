@@ -102,4 +102,33 @@ docker compose run --rm train-cpu ./build/train_cifar10 3 100
 docker compose run --rm train-gpu ./build/train_cifar10_gpu 5 5000 32
 ```
 
+## Launcher và TUI (cấu hình tham số dễ hơn)
+
+`scripts/train.py` là launcher bọc ngoài các binary (không sửa code C++): tự điền `OMP_NUM_THREADS`, `GPU_LR*`, `CUDA_LR*`... và chạy từ gốc repo đúng chỗ dataset.
+
+```bash
+# Hỏi từng mục (Enter = mặc định)
+python3 scripts/train.py
+
+# Truyền tham số trực tiếp: CPU (OpenMP), GPU (OpenCL) hoặc CUDA
+python3 scripts/train.py --backend gpu --epochs 60 --batch 32 --lr 0.032 --decay cosine
+python3 scripts/train.py --backend cpu --epochs 20 --threads 4
+python3 scripts/train.py --backend cuda --epochs 60 --batch 32 --lr 0.032 --decay cosine
+
+# Chỉ in lệnh, không chạy
+python3 scripts/train.py --dry-run --backend gpu --epochs 5 --batch 32
+```
+
+**Giao diện TUI** (form trong terminal, cần `pip install npyscreen`):
+
+```bash
+python3 scripts/train_tui.py
+```
+
+TUI dùng **một cửa sổ main chia đôi thành 2 form con**:
+- **nửa trên** (`ConfigPanel`): cấu hình backend (CPU/OpenCL/CUDA), checkbox lựa chọn xếp ngang và các trường tham số chia cột;
+- **nửa dưới** (`TrainPanel`): nút **Train / Dừng / Thoát**, **thanh tiến độ** theo vòng train/eval và bảng **Precision / Recall / Accuracy (và loss) theo epoch** cho cả train lẫn test, cập nhật real-time.
+
+Bấm **Dừng** để dừng giữa chừng hoặc **Thoát** (`Ctrl-C`/`Ctrl-Q`) để kết thúc. TUI tự bật `PROGRESS_BAR=1` và tắt `BATCH_LOG`/`RESOURCE_REPORT` để terminal gọn.
+
 Hướng dẫn chi tiết về cài đặt, dataset, tham số dòng lệnh, biến môi trường, thanh tiến trình, log/CSV, profiling và resource monitor: [`docs/usage.md`](docs/usage.md).

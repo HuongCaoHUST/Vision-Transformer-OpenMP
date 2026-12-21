@@ -6,5 +6,7 @@ datasets
 runs
 *.png
 *.py
+!scripts/*.py
+__pycache__/
 *.pdf
 *.mp4

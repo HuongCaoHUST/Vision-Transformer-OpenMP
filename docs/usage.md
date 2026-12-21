@@ -289,6 +289,23 @@ PROGRESS_BAR=0 ./build/train_cifar10 3 100
 PROGRESS_BAR=1 ./build/train_cifar10_gpu 3 100 32
 ```
 
+### Launcher và TUI
+
+Nếu không muốn gõ trực tiếp binary và biến môi trường, dùng launcher hoặc TUI:
+
+```bash
+# Launcher CLI / hỏi tương tác (Enter = mặc định)
+python3 scripts/train.py --backend gpu --epochs 60 --batch 32 --lr 0.032 --decay cosine
+python3 scripts/train.py --backend cpu --epochs 20 --threads 4
+python3 scripts/train.py --backend cuda --epochs 60 --batch 32 --lr 0.032 --decay cosine
+python3 scripts/train.py --dry-run --backend gpu --epochs 5 --batch 32
+
+# TUI (cần pip install npyscreen)
+python3 scripts/train_tui.py
+```
+
+Launcher tự set `OMP_NUM_THREADS` cho CPU và `GPU_LR`/`GPU_LR_DECAY`/`GPU_LR_MIN` (hoặc `CUDA_LR*` cho CUDA), rồi chạy binary từ gốc repo. TUI hiển thị **một cửa sổ main chia đôi thành 2 form con**: nửa trên (`ConfigPanel`) là form cấu hình tham số (checkbox xếp ngang, các trường chia cột); nửa dưới (`TrainPanel`) là form Train gồm nút **Train / Dừng / Thoát**, thanh tiến độ (đọc progress bar trên `stderr`) và bảng Precision/Recall/Accuracy/loss theo epoch (đọc stdout). Dùng **Dừng** để dừng giữa chừng hoặc **Thoát** (`Ctrl-C`/`Ctrl-Q`). TUI tự đặt `PROGRESS_BAR=1`, `BATCH_LOG=0`, `RESOURCE_REPORT=0`.
+
 ## Log từng batch (theo dõi từng bước)
 
 Vì batch size = 1, mỗi batch là một sample, nên khi thanh tiến trình tắt (hoặc khi `stdout` không phải terminal) chương trình in **một dòng cho mỗi batch**:
