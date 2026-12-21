@@ -149,9 +149,9 @@ max_samples  = 100
 learning_rate = 0.001
 ```
 
-## Huấn luyện trên GPU (OpenCL / Intel Iris Xe)
+## Huấn luyện trên GPU (OpenCL)
 
-Ngoài trainer CPU + OpenMP (`train_cifar10`) còn có một backend **OpenCL** chạy toàn bộ forward + backward trên GPU (Intel Iris Xe) theo **minibatch SGD**:
+Ngoài trainer CPU + OpenMP (`train_cifar10`) còn có một backend **OpenCL** chạy toàn bộ forward + backward trên GPU (Intel iGPU, NVIDIA, AMD...) theo **minibatch SGD**:
 
 ```bash
 make train-cifar10-gpu GPU_EPOCHS=5 GPU_SAMPLES=5000 GPU_BATCH=32
@@ -160,6 +160,37 @@ make train-cifar10-gpu GPU_EPOCHS=5 GPU_SAMPLES=5000 GPU_BATCH=32
 ```
 
 Tham số mặc định: `epochs=1`, `max_samples=100`, `batch_size=32`. `0` ở sample nghĩa là toàn bộ split.
+
+### Chọn thiết bị OpenCL (iGPU Intel, NVIDIA, AMD...)
+
+Khi khởi động, backend OpenCL liệt kê các thiết bị GPU khả dụng ra `stderr` kèm chỉ số, ví dụ:
+
+```
+[opencl_vit] 2 OpenCL device(s) available:
+[opencl_vit]   [0] NVIDIA Corporation / NVIDIA GeForce RTX 3060
+[opencl_vit]   [1] Intel(R) Corporation / Intel(R) Iris(R) Xe Graphics
+[opencl_vit] selected device: NVIDIA Corporation / NVIDIA GeForce RTX 3060
+```
+
+Mặc định chọn GPU đầu tiên. Dùng 2 biến môi trường để chọn chủ động:
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `OPENCL_DEVICE_VENDOR` | (không lọc) | chuỗi con (không phân biệt hoa thường) khớp với `vendor name`, vd `intel`, `nvidia`, `amd`, `iris`, `rtx` |
+| `OPENCL_DEVICE_INDEX` | `0` | chỉ số trong danh sách thiết bị (sau khi lọc theo vendor) |
+
+```bash
+# train trên iGPU Intel
+OPENCL_DEVICE_VENDOR=intel ./build/train_cifar10_gpu 5 5000 32
+
+# train trên GPU NVIDIA (qua OpenCL ICD)
+OPENCL_DEVICE_VENDOR=nvidia ./build/train_cifar10_gpu 5 5000 32
+
+# nếu có nhiều NVIDIA GPU, chọn cái thứ 2
+OPENCL_DEVICE_VENDOR=nvidia OPENCL_DEVICE_INDEX=1 ./build/train_cifar10_gpu 5 5000 32
+```
+
+Nếu không có thiết bị nào khớp, chương trình in `no device matches ...` và dừng.
 
 ### Learning rate và lịch trình giảm lr
 
@@ -185,7 +216,7 @@ GPU_LR=0.032 GPU_LR_DECAY=cosine GPU_LR_MIN=0 ./build/train_cifar10_gpu 60 0 32
 
 | Khía cạnh | CPU `train_cifar10` | GPU `train_cifar10_gpu` |
 |---|---|---|
-| Thiết bị | CPU, OpenMP (8 thread) | Intel Iris Xe, OpenCL |
+| Thiết bị | CPU, OpenMP (8 thread) | GPU, OpenCL (chọn bằng `OPENCL_DEVICE_VENDOR`) |
 | Cập nhật tham số | online SGD (1 sample = 1 update) | minibatch SGD (1 batch = 1 update) |
 | Loss/gradient | chính xác theo CPU | float32, thứ tự cộng FMA có thể khác CPU → **gần đúng, không bit-identical** |
 | Đánh giá mỗi epoch | CPU forward | GPU forward (logits đọc về host để tính metric) |

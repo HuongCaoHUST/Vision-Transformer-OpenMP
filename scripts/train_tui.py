@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     import npyscreen  # noqa: E402
     from npyscreen import wgwidget  # noqa: E402
+    from npyscreen import fmPopup  # noqa: E402
 except ImportError:
     sys.stderr.write("Missing npyscreen. Install it with: pip install npyscreen\n")
     sys.exit(1)
@@ -313,6 +314,38 @@ class HorizontalSelectOne(wgwidget.Widget):
         self.parent.curses_pad.addstr(self.rely, self.relx, text, attr)
 
 
+class DeviceChoicePopup(fmPopup.ActionPopup):
+    """Modal popup to pick the OpenCL device vendor (INTEL / NVIDIA)."""
+
+    OK_BUTTON_TEXT = "NVIDIA"
+    CANCEL_BUTTON_TEXT = "INTEL"
+    # The default offsets leave the two (longer) labels overlapping.  Shift the
+    # left button (INTEL) further left so both render fully side by side.
+    OK_BUTTON_BR_OFFSET = (2, 6)
+    CANCEL_BUTTON_BR_OFFSET = (2, 16)
+
+    def on_ok(self):
+        self.value = "nvidia"
+
+    def on_cancel(self):
+        self.value = "intel"
+
+
+def choose_opencl_device():
+    """Show the INTEL/NVIDIA popup and return the chosen vendor (or None)."""
+    popup = DeviceChoicePopup(name="Select device", color="STANDOUT")
+    popup.preserve_selected_widget = True
+    popup.value = None
+    popup.add(
+        npyscreen.FixedText,
+        value="Choose the OpenCL device to train on:",
+        color="LABEL",
+        editable=False)
+    popup.editw = 0
+    popup.edit()
+    return popup.value
+
+
 class ConfigPanel:
     """Embedded parameter configuration form in the top half of the main window."""
 
@@ -522,6 +555,12 @@ class TrainPanel:
         cmd, env, _note = build_command(
             p["backend"], p["epochs"], p["samples"], p["batch"],
             p["weights"], p["lr"], p["decay"], p["lr_min"], p["threads"])
+
+        # OpenCL device selection: ask via a modal INTEL/NVIDIA popup.
+        if p["backend"] == "gpu":
+            vendor = choose_opencl_device()
+            if vendor:
+                env["OPENCL_DEVICE_VENDOR"] = vendor
 
         with self.lock:
             self.rows = []

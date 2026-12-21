@@ -16,6 +16,9 @@
 #include "transformer_encoder.h"
 
 #define MAX_BLOCKS 16
+#define MAX_PLATFORMS 8
+#define MAX_DEVICES_PER_PLATFORM 16
+#define MAX_CANDIDATES 64
 
 typedef struct {
     int D;       /* embedding dimension */
@@ -144,31 +147,171 @@ static int read_file(const char *path, char **out, size_t *out_len)
     return 0;
 }
 
+static void device_identity(cl_device_id device, char *vendor, size_t vendor_sz,
+                            char *name, size_t name_sz)
+{
+    vendor[0] = '\0';
+    name[0] = '\0';
+    if (clGetDeviceInfo(device, CL_DEVICE_VENDOR, vendor_sz, vendor, NULL) != CL_SUCCESS) {
+        vendor[0] = '\0';
+    }
+    if (clGetDeviceInfo(device, CL_DEVICE_NAME, name_sz, name, NULL) != CL_SUCCESS) {
+        name[0] = '\0';
+    }
+}
+
+static void ascii_lower(char *dst, size_t dst_sz, const char *src)
+{
+    size_t i;
+    for (i = 0; src[i] != '\0' && i + 1 < dst_sz; ++i) {
+        char c = src[i];
+        if (c >= 'A' && c <= 'Z') {
+            c = (char)(c - 'A' + 'a');
+        }
+        dst[i] = c;
+    }
+    dst[i] = '\0';
+}
+
+/* Case-insensitive substring match of `filter` against "vendor name". */
+static int device_matches(cl_device_id device, const char *filter)
+{
+    char vendor[256];
+    char name[256];
+    char combined[512];
+    char lower[512];
+    char filter_lower[256];
+
+    if (filter == NULL || filter[0] == '\0') {
+        return 1;
+    }
+    device_identity(device, vendor, sizeof(vendor), name, sizeof(name));
+    snprintf(combined, sizeof(combined), "%s %s", vendor, name);
+    ascii_lower(lower, sizeof(lower), combined);
+    ascii_lower(filter_lower, sizeof(filter_lower), filter);
+    return strstr(lower, filter_lower) != NULL;
+}
+
+/*
+ * Pick an OpenCL device.  By default the first GPU device is chosen (as
+ * before), but two environment variables let the caller select explicitly:
+ *
+ *   OPENCL_DEVICE_VENDOR  case-insensitive substring matched against
+ *                         "vendor name" (e.g. "intel", "nvidia", "amd",
+ *                         "iris", "rtx").  Empty string disables the filter.
+ *   OPENCL_DEVICE_INDEX   index within the (filtered) GPU device list.
+ *                         Defaults to 0.
+ *
+ * All GPU devices found are logged to stderr with their index so the caller
+ * can see what is available and pick the right one.
+ */
 static cl_device_id pick_device(cl_platform_id *platform_out)
 {
     cl_uint nplat = 0;
-    cl_platform_id platforms[8];
+    cl_platform_id platforms[MAX_PLATFORMS];
+    cl_device_id gpu_devices[MAX_CANDIDATES];
+    cl_platform_id gpu_platforms[MAX_CANDIDATES];
+    cl_uint ngpu = 0;
+    cl_device_id all_devices[MAX_CANDIDATES];
+    cl_platform_id all_platforms[MAX_CANDIDATES];
+    cl_uint nall = 0;
+    cl_device_id *candidates;
+    cl_platform_id *candidate_platforms;
+    cl_uint ncandidates;
+    const char *filter = getenv("OPENCL_DEVICE_VENDOR");
+    const char *index_env = getenv("OPENCL_DEVICE_INDEX");
+    long requested_index = 0;
+    long matched = 0;
     cl_device_id device = NULL;
-    cl_uint i;
+    cl_uint i, j;
 
-    clGetPlatformIDs(8, platforms, &nplat);
-    for (i = 0; i < nplat && device == NULL; ++i) {
-        cl_uint ndev = 0;
-        cl_device_id devices[16];
-        cl_int err = clGetDeviceIDs(platforms[i], CL_DEVICE_TYPE_GPU, 16, devices, &ndev);
-        if (err == CL_SUCCESS && ndev > 0) {
-            device = devices[0];
-            *platform_out = platforms[i];
+    if (filter != NULL && filter[0] == '\0') {
+        filter = NULL;
+    }
+    if (index_env != NULL) {
+        requested_index = strtol(index_env, NULL, 10);
+        if (requested_index < 0) {
+            requested_index = 0;
         }
     }
-    for (i = 0; i < nplat && device == NULL; ++i) {
+
+    clGetPlatformIDs(MAX_PLATFORMS, platforms, &nplat);
+    if (nplat > MAX_PLATFORMS) {
+        nplat = MAX_PLATFORMS;
+    }
+
+    /* Enumerate GPU devices first, then all devices as a fallback. */
+    for (i = 0; i < nplat; ++i) {
         cl_uint ndev = 0;
-        cl_device_id devices[16];
-        cl_int err = clGetDeviceIDs(platforms[i], CL_DEVICE_TYPE_ALL, 16, devices, &ndev);
-        if (err == CL_SUCCESS && ndev > 0) {
-            device = devices[0];
-            *platform_out = platforms[i];
+        cl_device_id devices[MAX_DEVICES_PER_PLATFORM];
+        if (clGetDeviceIDs(platforms[i], CL_DEVICE_TYPE_GPU,
+                           MAX_DEVICES_PER_PLATFORM, devices, &ndev) == CL_SUCCESS) {
+            if (ndev > MAX_DEVICES_PER_PLATFORM) {
+                ndev = MAX_DEVICES_PER_PLATFORM;
+            }
+            for (j = 0; j < ndev && ngpu < MAX_CANDIDATES; ++j) {
+                gpu_devices[ngpu] = devices[j];
+                gpu_platforms[ngpu] = platforms[i];
+                ++ngpu;
+            }
         }
+    }
+    for (i = 0; i < nplat; ++i) {
+        cl_uint ndev = 0;
+        cl_device_id devices[MAX_DEVICES_PER_PLATFORM];
+        if (clGetDeviceIDs(platforms[i], CL_DEVICE_TYPE_ALL,
+                           MAX_DEVICES_PER_PLATFORM, devices, &ndev) == CL_SUCCESS) {
+            if (ndev > MAX_DEVICES_PER_PLATFORM) {
+                ndev = MAX_DEVICES_PER_PLATFORM;
+            }
+            for (j = 0; j < ndev && nall < MAX_CANDIDATES; ++j) {
+                all_devices[nall] = devices[j];
+                all_platforms[nall] = platforms[i];
+                ++nall;
+            }
+        }
+    }
+
+    candidates = gpu_devices;
+    candidate_platforms = gpu_platforms;
+    ncandidates = ngpu;
+    if (ncandidates == 0) {
+        candidates = all_devices;
+        candidate_platforms = all_platforms;
+        ncandidates = nall;
+    }
+
+    fprintf(stderr, "[opencl_vit] %u OpenCL device(s) available:\n", ncandidates);
+    for (i = 0; i < ncandidates; ++i) {
+        char vendor[256];
+        char name[256];
+        device_identity(candidates[i], vendor, sizeof(vendor), name, sizeof(name));
+        fprintf(stderr, "[opencl_vit]   [%u] %s / %s\n", i, vendor, name);
+    }
+
+    for (i = 0; i < ncandidates && device == NULL; ++i) {
+        if (device_matches(candidates[i], filter)) {
+            if (matched == requested_index) {
+                device = candidates[i];
+                *platform_out = candidate_platforms[i];
+            }
+            ++matched;
+        }
+    }
+
+    if (device == NULL) {
+        fprintf(stderr,
+                "[opencl_vit] no device matches OPENCL_DEVICE_VENDOR=\"%s\" "
+                "OPENCL_DEVICE_INDEX=%ld\n",
+                filter != NULL ? filter : "", requested_index);
+        return NULL;
+    }
+
+    {
+        char vendor[256];
+        char name[256];
+        device_identity(device, vendor, sizeof(vendor), name, sizeof(name));
+        fprintf(stderr, "[opencl_vit] selected device: %s / %s\n", vendor, name);
     }
     return device;
 }

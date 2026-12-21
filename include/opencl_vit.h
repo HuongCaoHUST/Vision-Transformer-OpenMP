@@ -10,10 +10,15 @@ extern "C" {
 #endif
 
 /*
- * Batched Vision Transformer trainer running on an OpenCL device (Intel Iris
- * Xe).  The weights are initialized from a CPU VisionTransformer so the two
- * implementations start from the same point; after training the parameters
- * can be copied back for evaluation or checkpointing.
+ * Batched Vision Transformer trainer running on an OpenCL device (Intel
+ * iGPU, NVIDIA/AMD GPU, or any other OpenCL-capable device).  The weights are
+ * initialized from a CPU VisionTransformer so the two implementations start
+ * from the same point; after training the parameters can be copied back for
+ * evaluation or checkpointing.
+ *
+ * Device selection: by default the first GPU device is used.  Set
+ * OPENCL_DEVICE_VENDOR (case-insensitive substring of "vendor name", e.g.
+ * "intel" or "nvidia") and/or OPENCL_DEVICE_INDEX to pick a specific device.
  *
  * Math notes: float32 GEMM accumulation order may differ from the CPU, so
  * results are close but not bit-identical to the CPU trainer.  This backend
