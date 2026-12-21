@@ -19,10 +19,11 @@
 #define MAX_BLOCKS 16
 
 /*
- * Fixed architecture used by the trainers (CIFAR-10 ViT):
- *   IMG 32x32x3, patch 8x8 -> 16 patches, EMBED_D 64, HEADS 4,
- *   HEAD_DIM 16, MLP_HIDDEN 256, NUM_CLASSES 10.
- * The host validates that the source model matches these dimensions.
+ * CIFAR-10 ViT backend.  The image geometry (32x32x3, patch 8x8 -> 16 patches)
+ * and the number of classes (10) are fixed.  The model capacity (embedding
+ * dimension, number of heads, head dimension, MLP hidden dimension) is read
+ * from the source model at runtime and passed to the kernels through
+ * __constant__ memory, so the tiny/small/base configs all work.
  */
 #define IMG_H 32
 #define IMG_W 32
@@ -33,11 +34,12 @@
 #define NUM_PATCHES 16
 #define PATCH_DIM 192
 #define SEQ 17
-#define EMBED_D 64
-#define HEADS 4
-#define HEAD_DIM 16
-#define MLP_HIDDEN 256
 #define NUM_CLASSES 10
+
+/* Runtime model-capacity dimensions, set once in cuda_vit_create. */
+__constant__ int c_EMBED_D;
+__constant__ int c_HEADS;
+__constant__ int c_HEAD_DIM;
 
 #define GELU_C 0.7978845608f
 #define GELU_CC 0.044715f
@@ -63,15 +65,15 @@ __global__ void patch_fwd_k(const float *img, const float *W, const float *bias,
                             float *out, int batch)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    int total = batch * NUM_PATCHES * EMBED_D;
+    int total = batch * NUM_PATCHES * c_EMBED_D;
     if (idx >= total) {
         return;
     }
 
-    int b = idx / (NUM_PATCHES * EMBED_D);
-    int rem = idx % (NUM_PATCHES * EMBED_D);
-    int p = rem / EMBED_D;
-    int e = rem % EMBED_D;
+    int b = idx / (NUM_PATCHES * c_EMBED_D);
+    int rem = idx % (NUM_PATCHES * c_EMBED_D);
+    int p = rem / c_EMBED_D;
+    int e = rem % c_EMBED_D;
 
     float value = bias[e];
     for (int k = 0; k < PATCH_DIM; ++k) {
@@ -84,19 +86,19 @@ __global__ void patch_fwd_k(const float *img, const float *W, const float *bias,
         int ir = pr * PATCH + r;
         int ic = pc * PATCH + c;
         int pixel = (ir * IMG_W + ic) * CH + ch;
-        value += img[b * (IMG_H * IMG_W * CH) + pixel] * W[k * EMBED_D + e];
+        value += img[b * (IMG_H * IMG_W * CH) + pixel] * W[k * c_EMBED_D + e];
     }
-    out[(b * NUM_PATCHES + p) * EMBED_D + e] = value;
+    out[(b * NUM_PATCHES + p) * c_EMBED_D + e] = value;
 }
 
 __global__ void patch_bwd_k(const float *img, const float *dY, float *dW, int batch)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= PATCH_DIM * EMBED_D) {
+    if (idx >= PATCH_DIM * c_EMBED_D) {
         return;
     }
-    int k = idx / EMBED_D;
-    int e = idx % EMBED_D;
+    int k = idx / c_EMBED_D;
+    int e = idx % c_EMBED_D;
     int r = k / (PATCH * CH);
     int rrem = k % (PATCH * CH);
     int c = rrem / CH;
@@ -111,10 +113,10 @@ __global__ void patch_bwd_k(const float *img, const float *dY, float *dW, int ba
             int ic = pc * PATCH + c;
             int pixel = (ir * IMG_W + ic) * CH + ch;
             acc += img[b * (IMG_H * IMG_W * CH) + pixel]
-                   * dY[(b * NUM_PATCHES + p) * EMBED_D + e];
+                   * dY[(b * NUM_PATCHES + p) * c_EMBED_D + e];
         }
     }
-    dW[k * EMBED_D + e] += acc;
+    dW[k * c_EMBED_D + e] += acc;
 }
 
 /* ==================== CLS token + positional embedding =================== */
@@ -123,57 +125,57 @@ __global__ void cls_pos_fwd_k(const float *patches, const float *cls,
                               const float *pos, float *out, int batch)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    int total = batch * SEQ * EMBED_D;
+    int total = batch * SEQ * c_EMBED_D;
     if (idx >= total) {
         return;
     }
-    int b = idx / (SEQ * EMBED_D);
-    int rem = idx % (SEQ * EMBED_D);
-    int t = rem / EMBED_D;
-    int e = rem % EMBED_D;
+    int b = idx / (SEQ * c_EMBED_D);
+    int rem = idx % (SEQ * c_EMBED_D);
+    int t = rem / c_EMBED_D;
+    int e = rem % c_EMBED_D;
 
     float v;
     if (t == 0) {
         v = cls[e];
     } else {
-        v = patches[(b * NUM_PATCHES + (t - 1)) * EMBED_D + e];
+        v = patches[(b * NUM_PATCHES + (t - 1)) * c_EMBED_D + e];
     }
-    out[(b * SEQ + t) * EMBED_D + e] = v + pos[t * EMBED_D + e];
+    out[(b * SEQ + t) * c_EMBED_D + e] = v + pos[t * c_EMBED_D + e];
 }
 
 __global__ void cls_pos_bwd_grad_k(const float *dY, float *dcls,
                                    float *dpos, int batch)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= SEQ * EMBED_D) {
+    if (idx >= SEQ * c_EMBED_D) {
         return;
     }
-    int t = idx / EMBED_D;
-    int e = idx % EMBED_D;
+    int t = idx / c_EMBED_D;
+    int e = idx % c_EMBED_D;
 
     float acc = 0.0f;
     for (int b = 0; b < batch; ++b) {
-        acc += dY[(b * SEQ + t) * EMBED_D + e];
+        acc += dY[(b * SEQ + t) * c_EMBED_D + e];
     }
     if (t == 0) {
         dcls[e] += acc;
     }
-    dpos[t * EMBED_D + e] += acc;
+    dpos[t * c_EMBED_D + e] += acc;
 }
 
 __global__ void cls_pos_bwd_patch_k(const float *dY, float *dpatches, int batch)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    int total = batch * NUM_PATCHES * EMBED_D;
+    int total = batch * NUM_PATCHES * c_EMBED_D;
     if (idx >= total) {
         return;
     }
-    int b = idx / (NUM_PATCHES * EMBED_D);
-    int rem = idx % (NUM_PATCHES * EMBED_D);
-    int t = rem / EMBED_D;
-    int e = rem % EMBED_D;
-    dpatches[(b * NUM_PATCHES + t) * EMBED_D + e] =
-        dY[(b * SEQ + (t + 1)) * EMBED_D + e];
+    int b = idx / (NUM_PATCHES * c_EMBED_D);
+    int rem = idx % (NUM_PATCHES * c_EMBED_D);
+    int t = rem / c_EMBED_D;
+    int e = rem % c_EMBED_D;
+    dpatches[(b * NUM_PATCHES + t) * c_EMBED_D + e] =
+        dY[(b * SEQ + (t + 1)) * c_EMBED_D + e];
 }
 
 /* ============================ generic GEMM =============================== */
@@ -285,23 +287,23 @@ __global__ void ln_fwd_k(const float *in, const float *gamma, const float *beta,
     }
 
     float mean = 0.0f;
-    for (int c = 0; c < EMBED_D; ++c) {
-        mean += in[r * EMBED_D + c];
+    for (int c = 0; c < c_EMBED_D; ++c) {
+        mean += in[r * c_EMBED_D + c];
     }
-    mean /= (float)EMBED_D;
+    mean /= (float)c_EMBED_D;
 
     float var = 0.0f;
-    for (int c = 0; c < EMBED_D; ++c) {
-        float d = in[r * EMBED_D + c] - mean;
+    for (int c = 0; c < c_EMBED_D; ++c) {
+        float d = in[r * c_EMBED_D + c] - mean;
         var += d * d;
     }
-    var /= (float)EMBED_D;
+    var /= (float)c_EMBED_D;
 
     float inv = 1.0f / sqrtf(var + 1e-5f);
-    for (int c = 0; c < EMBED_D; ++c) {
-        float xh = (in[r * EMBED_D + c] - mean) * inv;
-        norm[r * EMBED_D + c] = xh;
-        out[r * EMBED_D + c] = gamma[c] * xh + beta[c];
+    for (int c = 0; c < c_EMBED_D; ++c) {
+        float xh = (in[r * c_EMBED_D + c] - mean) * inv;
+        norm[r * c_EMBED_D + c] = xh;
+        out[r * c_EMBED_D + c] = gamma[c] * xh + beta[c];
     }
 }
 
@@ -314,35 +316,35 @@ __global__ void ln_bwd_k(const float *in, const float *dy, const float *gamma,
     }
 
     float mean = 0.0f;
-    for (int c = 0; c < EMBED_D; ++c) {
-        mean += in[r * EMBED_D + c];
+    for (int c = 0; c < c_EMBED_D; ++c) {
+        mean += in[r * c_EMBED_D + c];
     }
-    mean /= (float)EMBED_D;
+    mean /= (float)c_EMBED_D;
 
     float var = 0.0f;
-    for (int c = 0; c < EMBED_D; ++c) {
-        float d = in[r * EMBED_D + c] - mean;
+    for (int c = 0; c < c_EMBED_D; ++c) {
+        float d = in[r * c_EMBED_D + c] - mean;
         var += d * d;
     }
-    var /= (float)EMBED_D;
+    var /= (float)c_EMBED_D;
 
     float inv = 1.0f / sqrtf(var + 1e-5f);
 
     float sum_sg = 0.0f;
     float sum_sgn = 0.0f;
-    for (int c = 0; c < EMBED_D; ++c) {
-        float xh = (in[r * EMBED_D + c] - mean) * inv;
-        float sg = gamma[c] * dy[r * EMBED_D + c];
-        norm[r * EMBED_D + c] = xh;
+    for (int c = 0; c < c_EMBED_D; ++c) {
+        float xh = (in[r * c_EMBED_D + c] - mean) * inv;
+        float sg = gamma[c] * dy[r * c_EMBED_D + c];
+        norm[r * c_EMBED_D + c] = xh;
         sum_sg += sg;
         sum_sgn += sg * xh;
     }
 
-    float D = (float)EMBED_D;
-    for (int c = 0; c < EMBED_D; ++c) {
-        float xh = (in[r * EMBED_D + c] - mean) * inv;
-        float sg = gamma[c] * dy[r * EMBED_D + c];
-        dx[r * EMBED_D + c] = inv * (sg * D - sum_sg - xh * sum_sgn) / D;
+    float D = (float)c_EMBED_D;
+    for (int c = 0; c < c_EMBED_D; ++c) {
+        float xh = (in[r * c_EMBED_D + c] - mean) * inv;
+        float sg = gamma[c] * dy[r * c_EMBED_D + c];
+        dx[r * c_EMBED_D + c] = inv * (sg * D - sum_sg - xh * sum_sgn) / D;
     }
 }
 
@@ -352,23 +354,23 @@ __global__ void attn_fwd_k(const float *Q, const float *K, const float *V,
                            float *P, float *context, int batch)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= batch * HEADS * SEQ) {
+    if (idx >= batch * c_HEADS * SEQ) {
         return;
     }
-    int b = idx / (HEADS * SEQ);
-    int r = idx % (HEADS * SEQ);
+    int b = idx / (c_HEADS * SEQ);
+    int r = idx % (c_HEADS * SEQ);
     int h = r / SEQ;
     int q = r % SEQ;
 
-    float scale = 1.0f / sqrtf((float)HEAD_DIM);
+    float scale = 1.0f / sqrtf((float)c_HEAD_DIM);
     float scores[SEQ];
     float maxv = -FLT_MAX;
 
     for (int k = 0; k < SEQ; ++k) {
         float s = 0.0f;
-        for (int d = 0; d < HEAD_DIM; ++d) {
-            s += Q[(b * SEQ + q) * EMBED_D + h * HEAD_DIM + d]
-                 * K[(b * SEQ + k) * EMBED_D + h * HEAD_DIM + d];
+        for (int d = 0; d < c_HEAD_DIM; ++d) {
+            s += Q[(b * SEQ + q) * c_EMBED_D + h * c_HEAD_DIM + d]
+                 * K[(b * SEQ + k) * c_EMBED_D + h * c_HEAD_DIM + d];
         }
         s *= scale;
         scores[k] = s;
@@ -383,15 +385,15 @@ __global__ void attn_fwd_k(const float *Q, const float *K, const float *V,
     }
 
     for (int k = 0; k < SEQ; ++k) {
-        P[((b * HEADS + h) * SEQ + q) * SEQ + k] = scores[k] / sum;
+        P[((b * c_HEADS + h) * SEQ + q) * SEQ + k] = scores[k] / sum;
     }
-    for (int d = 0; d < HEAD_DIM; ++d) {
+    for (int d = 0; d < c_HEAD_DIM; ++d) {
         float c = 0.0f;
         for (int k = 0; k < SEQ; ++k) {
             c += (scores[k] / sum)
-                 * V[(b * SEQ + k) * EMBED_D + h * HEAD_DIM + d];
+                 * V[(b * SEQ + k) * c_EMBED_D + h * c_HEAD_DIM + d];
         }
-        context[(b * SEQ + q) * EMBED_D + h * HEAD_DIM + d] = c;
+        context[(b * SEQ + q) * c_EMBED_D + h * c_HEAD_DIM + d] = c;
     }
 }
 
@@ -399,31 +401,31 @@ __global__ void attn_bwd_scores_k(const float *dcontext, const float *V,
                                   const float *P, float *score_grad, int batch)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= batch * HEADS * SEQ) {
+    if (idx >= batch * c_HEADS * SEQ) {
         return;
     }
-    int b = idx / (HEADS * SEQ);
-    int r = idx % (HEADS * SEQ);
+    int b = idx / (c_HEADS * SEQ);
+    int r = idx % (c_HEADS * SEQ);
     int h = r / SEQ;
     int q = r % SEQ;
 
-    float scale = 1.0f / sqrtf((float)HEAD_DIM);
+    float scale = 1.0f / sqrtf((float)c_HEAD_DIM);
     float cdot[SEQ];
     float attn_dot = 0.0f;
 
     for (int k = 0; k < SEQ; ++k) {
         float c = 0.0f;
-        for (int d = 0; d < HEAD_DIM; ++d) {
-            c += dcontext[(b * SEQ + q) * EMBED_D + h * HEAD_DIM + d]
-                 * V[(b * SEQ + k) * EMBED_D + h * HEAD_DIM + d];
+        for (int d = 0; d < c_HEAD_DIM; ++d) {
+            c += dcontext[(b * SEQ + q) * c_EMBED_D + h * c_HEAD_DIM + d]
+                 * V[(b * SEQ + k) * c_EMBED_D + h * c_HEAD_DIM + d];
         }
         cdot[k] = c;
-        attn_dot += P[((b * HEADS + h) * SEQ + q) * SEQ + k] * c;
+        attn_dot += P[((b * c_HEADS + h) * SEQ + q) * SEQ + k] * c;
     }
 
     for (int k = 0; k < SEQ; ++k) {
-        float p = P[((b * HEADS + h) * SEQ + q) * SEQ + k];
-        score_grad[((b * HEADS + h) * SEQ + q) * SEQ + k] =
+        float p = P[((b * c_HEADS + h) * SEQ + q) * SEQ + k];
+        score_grad[((b * c_HEADS + h) * SEQ + q) * SEQ + k] =
             p * (cdot[k] - attn_dot) * scale;
     }
 }
@@ -432,69 +434,69 @@ __global__ void attn_bwd_dv_k(const float *P, const float *dcontext, float *dV,
                               int batch)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    int per_head = SEQ * HEAD_DIM;
-    if (idx >= batch * HEADS * per_head) {
+    int per_head = SEQ * c_HEAD_DIM;
+    if (idx >= batch * c_HEADS * per_head) {
         return;
     }
     int bh = idx / per_head;
     int rem = idx % per_head;
-    int k = rem / HEAD_DIM;
-    int d = rem % HEAD_DIM;
-    int b = bh / HEADS;
-    int h = bh % HEADS;
+    int k = rem / c_HEAD_DIM;
+    int d = rem % c_HEAD_DIM;
+    int b = bh / c_HEADS;
+    int h = bh % c_HEADS;
 
     float acc = 0.0f;
     for (int q = 0; q < SEQ; ++q) {
-        acc += P[((b * HEADS + h) * SEQ + q) * SEQ + k]
-               * dcontext[(b * SEQ + q) * EMBED_D + h * HEAD_DIM + d];
+        acc += P[((b * c_HEADS + h) * SEQ + q) * SEQ + k]
+               * dcontext[(b * SEQ + q) * c_EMBED_D + h * c_HEAD_DIM + d];
     }
-    dV[(b * SEQ + k) * EMBED_D + h * HEAD_DIM + d] = acc;
+    dV[(b * SEQ + k) * c_EMBED_D + h * c_HEAD_DIM + d] = acc;
 }
 
 __global__ void attn_bwd_dq_k(const float *score_grad, const float *K, float *dQ,
                               int batch)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    int per_head = SEQ * HEAD_DIM;
-    if (idx >= batch * HEADS * per_head) {
+    int per_head = SEQ * c_HEAD_DIM;
+    if (idx >= batch * c_HEADS * per_head) {
         return;
     }
     int bh = idx / per_head;
     int rem = idx % per_head;
-    int q = rem / HEAD_DIM;
-    int d = rem % HEAD_DIM;
-    int b = bh / HEADS;
-    int h = bh % HEADS;
+    int q = rem / c_HEAD_DIM;
+    int d = rem % c_HEAD_DIM;
+    int b = bh / c_HEADS;
+    int h = bh % c_HEADS;
 
     float acc = 0.0f;
     for (int k = 0; k < SEQ; ++k) {
-        acc += score_grad[((b * HEADS + h) * SEQ + q) * SEQ + k]
-               * K[(b * SEQ + k) * EMBED_D + h * HEAD_DIM + d];
+        acc += score_grad[((b * c_HEADS + h) * SEQ + q) * SEQ + k]
+               * K[(b * SEQ + k) * c_EMBED_D + h * c_HEAD_DIM + d];
     }
-    dQ[(b * SEQ + q) * EMBED_D + h * HEAD_DIM + d] = acc;
+    dQ[(b * SEQ + q) * c_EMBED_D + h * c_HEAD_DIM + d] = acc;
 }
 
 __global__ void attn_bwd_dk_k(const float *score_grad, const float *Q, float *dK,
                               int batch)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    int per_head = SEQ * HEAD_DIM;
-    if (idx >= batch * HEADS * per_head) {
+    int per_head = SEQ * c_HEAD_DIM;
+    if (idx >= batch * c_HEADS * per_head) {
         return;
     }
     int bh = idx / per_head;
     int rem = idx % per_head;
-    int k = rem / HEAD_DIM;
-    int d = rem % HEAD_DIM;
-    int b = bh / HEADS;
-    int h = bh % HEADS;
+    int k = rem / c_HEAD_DIM;
+    int d = rem % c_HEAD_DIM;
+    int b = bh / c_HEADS;
+    int h = bh % c_HEADS;
 
     float acc = 0.0f;
     for (int q = 0; q < SEQ; ++q) {
-        acc += score_grad[((b * HEADS + h) * SEQ + q) * SEQ + k]
-               * Q[(b * SEQ + q) * EMBED_D + h * HEAD_DIM + d];
+        acc += score_grad[((b * c_HEADS + h) * SEQ + q) * SEQ + k]
+               * Q[(b * SEQ + q) * c_EMBED_D + h * c_HEAD_DIM + d];
     }
-    dK[(b * SEQ + k) * EMBED_D + h * HEAD_DIM + d] = acc;
+    dK[(b * SEQ + k) * c_EMBED_D + h * c_HEAD_DIM + d] = acc;
 }
 
 /* ============================ classifier ================================= */
@@ -502,23 +504,23 @@ __global__ void attn_bwd_dk_k(const float *score_grad, const float *Q, float *dK
 __global__ void gather_cls_k(const float *tokens, float *feature, int batch)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= batch * EMBED_D) {
+    if (idx >= batch * c_EMBED_D) {
         return;
     }
-    int b = idx / EMBED_D;
-    int e = idx % EMBED_D;
-    feature[b * EMBED_D + e] = tokens[(b * SEQ) * EMBED_D + e];
+    int b = idx / c_EMBED_D;
+    int e = idx % c_EMBED_D;
+    feature[b * c_EMBED_D + e] = tokens[(b * SEQ) * c_EMBED_D + e];
 }
 
 __global__ void scatter_cls_k(const float *dfeature, float *dtokens, int batch)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= batch * EMBED_D) {
+    if (idx >= batch * c_EMBED_D) {
         return;
     }
-    int b = idx / EMBED_D;
-    int e = idx % EMBED_D;
-    dtokens[(b * SEQ) * EMBED_D + e] = dfeature[b * EMBED_D + e];
+    int b = idx / c_EMBED_D;
+    int e = idx % c_EMBED_D;
+    dtokens[(b * SEQ) * c_EMBED_D + e] = dfeature[b * c_EMBED_D + e];
 }
 
 /* ============================ loss ======================================= */
@@ -918,19 +920,23 @@ CudaVit *cuda_vit_create(const VisionTransformer *source, size_t batch_size)
     cuda->cfg.pc = (int)patch_embedding_patches_per_column(pe);
 
     if (cuda->cfg.L <= 0 || cuda->cfg.L > MAX_BLOCKS
-        || cuda->cfg.D != EMBED_D || cuda->cfg.H != MLP_HIDDEN
+        || cuda->cfg.D <= 0 || cuda->cfg.heads <= 0
+        || cuda->cfg.D % cuda->cfg.heads != 0
         || cuda->cfg.C != NUM_CLASSES || cuda->cfg.P != NUM_PATCHES
         || cuda->cfg.PD != PATCH_DIM || cuda->cfg.S != SEQ
-        || cuda->cfg.heads != HEADS || cuda->cfg.hdim != HEAD_DIM
         || cuda->cfg.img_h != IMG_H || cuda->cfg.img_w != IMG_W
         || cuda->cfg.ch != CH || cuda->cfg.patch != PATCH
         || cuda->cfg.pr != PR || cuda->cfg.pc != PC) {
         fprintf(stderr,
-                "[cuda_vit] unsupported model dimensions (expected 32x32x3, "
-                "patch 8, embed 64, 4 heads, hidden 256, 10 classes)\n");
+                "[cuda_vit] unsupported image geometry (expected 32x32x3, "
+                "patch 8, 10 classes)\n");
         free(cuda);
         return NULL;
     }
+
+    cudaMemcpyToSymbol(c_EMBED_D, &cuda->cfg.D, sizeof(int));
+    cudaMemcpyToSymbol(c_HEADS, &cuda->cfg.heads, sizeof(int));
+    cudaMemcpyToSymbol(c_HEAD_DIM, &cuda->cfg.hdim, sizeof(int));
 
     build_layout(cuda);
 
@@ -1011,11 +1017,11 @@ CudaVit *cuda_vit_create(const VisionTransformer *source, size_t batch_size)
     {
         size_t b = batch_size;
         size_t n_img = b * IMG_H * IMG_W * CH;
-        size_t n_seq = b * SEQ * EMBED_D;
-        size_t n_pat = b * NUM_PATCHES * EMBED_D;
-        size_t n_hid = b * SEQ * MLP_HIDDEN;
-        size_t n_prob = b * HEADS * SEQ * SEQ;
-        size_t n_feat = b * EMBED_D;
+        size_t n_seq = b * SEQ * (size_t)cuda->cfg.D;
+        size_t n_pat = b * NUM_PATCHES * (size_t)cuda->cfg.D;
+        size_t n_hid = b * SEQ * (size_t)cuda->cfg.H;
+        size_t n_prob = b * (size_t)cuda->cfg.heads * SEQ * SEQ;
+        size_t n_feat = b * (size_t)cuda->cfg.D;
 
 #define ALLOC_F(field, n) \
         do { if (alloc_floats(cuda, &cuda->field, (n)) != 0) goto error; } while (0)
@@ -1147,7 +1153,7 @@ static int ln_bwd(CudaVit *gpu, float *in, float *dy, float *g,
 static int attn_fwd(CudaVit *gpu, float *Q, float *K, float *V,
                     float *P, float *ctx, int batch)
 {
-    LAUNCH_GRID(gpu, "attn_fwd", batch * HEADS * SEQ, attn_fwd_k,
+    LAUNCH_GRID(gpu, "attn_fwd", batch * gpu->cfg.heads * SEQ, attn_fwd_k,
                 Q, K, V, P, ctx, batch);
     return 0;
 }
@@ -1155,28 +1161,28 @@ static int attn_fwd(CudaVit *gpu, float *Q, float *K, float *V,
 static int attn_bwd_scores(CudaVit *gpu, float *dc, float *V, float *P,
                            float *sg, int batch)
 {
-    LAUNCH_GRID(gpu, "attn_bwd_scores", batch * HEADS * SEQ,
+    LAUNCH_GRID(gpu, "attn_bwd_scores", batch * gpu->cfg.heads * SEQ,
                 attn_bwd_scores_k, dc, V, P, sg, batch);
     return 0;
 }
 
 static int attn_bwd_dv(CudaVit *gpu, float *P, float *dc, float *dV, int batch)
 {
-    LAUNCH_GRID(gpu, "attn_bwd_dv", batch * HEADS * SEQ * HEAD_DIM,
+    LAUNCH_GRID(gpu, "attn_bwd_dv", batch * gpu->cfg.heads * SEQ * gpu->cfg.hdim,
                 attn_bwd_dv_k, P, dc, dV, batch);
     return 0;
 }
 
 static int attn_bwd_dq(CudaVit *gpu, float *sg, float *K, float *dQ, int batch)
 {
-    LAUNCH_GRID(gpu, "attn_bwd_dq", batch * HEADS * SEQ * HEAD_DIM,
+    LAUNCH_GRID(gpu, "attn_bwd_dq", batch * gpu->cfg.heads * SEQ * gpu->cfg.hdim,
                 attn_bwd_dq_k, sg, K, dQ, batch);
     return 0;
 }
 
 static int attn_bwd_dk(CudaVit *gpu, float *sg, float *Q, float *dK, int batch)
 {
-    LAUNCH_GRID(gpu, "attn_bwd_dk", batch * HEADS * SEQ * HEAD_DIM,
+    LAUNCH_GRID(gpu, "attn_bwd_dk", batch * gpu->cfg.heads * SEQ * gpu->cfg.hdim,
                 attn_bwd_dk_k, sg, Q, dK, batch);
     return 0;
 }
@@ -1201,35 +1207,35 @@ static int zerok(CudaVit *gpu, float *a, int n)
 
 static int gather_cls(CudaVit *gpu, float *tokens, float *feat, int batch)
 {
-    LAUNCH_GRID(gpu, "gather_cls", batch * EMBED_D,
+    LAUNCH_GRID(gpu, "gather_cls", batch * gpu->cfg.D,
                 gather_cls_k, tokens, feat, batch);
     return 0;
 }
 
 static int scatter_cls(CudaVit *gpu, float *dfeat, float *dtokens, int batch)
 {
-    LAUNCH_GRID(gpu, "scatter_cls", batch * EMBED_D,
+    LAUNCH_GRID(gpu, "scatter_cls", batch * gpu->cfg.D,
                 scatter_cls_k, dfeat, dtokens, batch);
     return 0;
 }
 
 static int patch_fwd(CudaVit *gpu, int batch)
 {
-    LAUNCH_GRID(gpu, "patch_fwd", batch * NUM_PATCHES * EMBED_D,
+    LAUNCH_GRID(gpu, "patch_fwd", batch * NUM_PATCHES * gpu->cfg.D,
                 patch_fwd_k, gpu->img, gpu->PW, gpu->PB, gpu->patches, batch);
     return 0;
 }
 
 static int patch_bwd(CudaVit *gpu, int batch)
 {
-    LAUNCH_GRID(gpu, "patch_bwd", PATCH_DIM * EMBED_D,
+    LAUNCH_GRID(gpu, "patch_bwd", PATCH_DIM * gpu->cfg.D,
                 patch_bwd_k, gpu->img, gpu->dpatches, gpu->GPW, batch);
     return 0;
 }
 
 static int cls_pos_fwd(CudaVit *gpu, int batch)
 {
-    LAUNCH_GRID(gpu, "cls_pos_fwd", batch * SEQ * EMBED_D,
+    LAUNCH_GRID(gpu, "cls_pos_fwd", batch * SEQ * gpu->cfg.D,
                 cls_pos_fwd_k, gpu->patches, gpu->CLS, gpu->POS,
                 gpu->block_input[0], batch);
     return 0;
@@ -1237,9 +1243,9 @@ static int cls_pos_fwd(CudaVit *gpu, int batch)
 
 static int cls_pos_bwd(CudaVit *gpu, float *dY, int batch)
 {
-    LAUNCH_GRID(gpu, "cls_pos_bwd_grad", SEQ * EMBED_D,
+    LAUNCH_GRID(gpu, "cls_pos_bwd_grad", SEQ * gpu->cfg.D,
                 cls_pos_bwd_grad_k, dY, gpu->GCLS, gpu->GPOS, batch);
-    LAUNCH_GRID(gpu, "cls_pos_bwd_patch", batch * NUM_PATCHES * EMBED_D,
+    LAUNCH_GRID(gpu, "cls_pos_bwd_patch", batch * NUM_PATCHES * gpu->cfg.D,
                 cls_pos_bwd_patch_k, dY, gpu->dpatches, batch);
     return 0;
 }
